@@ -1,0 +1,2 @@
+-keep class desk.** { *; }
+-keep class go.** { *; }
