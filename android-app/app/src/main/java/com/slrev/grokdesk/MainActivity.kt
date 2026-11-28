@@ -130,6 +130,19 @@ class MainActivity : AppCompatActivity() {
             addView(TextView(context).apply {
                 text = "Satu KEY=VALUE per baris. Kunci disimpan privat tanpa enkripsi tambahan. AI opsional dapat berbayar dan hanya memberi saran. Live trading dinonaktifkan."
             })
+            addView(Button(context).apply {
+                text = "Pakai Vercel AI Gateway"
+                setOnClickListener {
+                    // Only the selected settings are replaced; existing keys and other options remain intact.
+                    var text = input.text.toString()
+                    text = setEnvValue(text, "DESK_LLM_PROVIDER", "vercel")
+                    text = setEnvValue(text, "DESK_LLM_ENABLED", "true")
+                    text = setEnvValue(text, "DESK_LLM_MODEL", "openai/gpt-4o-mini")
+                    if (!hasEnvKey(text, "AI_GATEWAY_API_KEY")) text = setEnvValue(text, "AI_GATEWAY_API_KEY", "")
+                    input.setText(text)
+                    Toast.makeText(this@MainActivity, "Isi AI_GATEWAY_API_KEY, lalu simpan. Model dapat diubah.", Toast.LENGTH_LONG).show()
+                }
+            })
             addView(input)
         }
         val dialog = AlertDialog.Builder(this).setTitle("Pengaturan .env / LLM")
@@ -166,6 +179,21 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    private fun hasEnvKey(text: String, key: String): Boolean = text.lineSequence().any {
+        val line = it.trim().removePrefix("export ").trimStart()
+        !line.startsWith("#") && line.substringBefore('=', "").trim() == key
+    }
+
+    private fun setEnvValue(text: String, key: String, value: String): String {
+        val lines = text.lines().filterNot {
+            val line = it.trim().removePrefix("export ").trimStart()
+            !line.startsWith("#") && line.substringBefore('=', "").trim() == key
+        }.toMutableList()
+        while (lines.isNotEmpty() && lines.last().isEmpty()) lines.removeAt(lines.lastIndex)
+        lines.add("$key=$value")
+        return lines.joinToString("\n", postfix = "\n")
+    }
+
     override fun onDestroy() {
         webView.destroy()
         super.onDestroy()
@@ -182,6 +210,7 @@ DESK_LLM_ENABLED=false
 DESK_LLM_BASE_URL=https://api.x.ai/v1
 DESK_LLM_MODEL=grok-4.7
 DESK_LLM_API_KEY=
+# Vercel preset: DESK_LLM_PROVIDER=vercel and AI_GATEWAY_API_KEY=...
 # OpenAI example: https://api.openai.com/v1 and gpt-4o-mini
 # SOLANA_RPC_URL=
 # SOLANA_PUBLIC_KEY=
