@@ -159,6 +159,23 @@ func LoadConfig(envPath string) *Config {
 	if execMode != "live" && execMode != "dryrun" {
 		execMode = "paper"
 	}
+	// The Vercel preset has a fixed endpoint and a separate credential. This
+	// prevents a leftover xAI key or custom base URL from being reused there.
+	provider := strings.ToLower(getEnv("DESK_LLM_PROVIDER", "openai-compatible"))
+	llmBaseURL := getEnv("DESK_LLM_BASE_URL", "https://api.x.ai/v1")
+	llmModel := getEnv("DESK_LLM_MODEL", getEnv("DESK_GROK_MODEL", "grok-4.7"))
+	llmAPIKey := getEnv("DESK_LLM_API_KEY", strings.TrimSpace(lookup("XAI_API_KEY")))
+	switch provider {
+	case "vercel":
+		llmBaseURL = "https://ai-gateway.vercel.sh/v1"
+		llmModel = getEnv("DESK_LLM_MODEL", "openai/gpt-4o-mini")
+		llmAPIKey = strings.TrimSpace(lookup("AI_GATEWAY_API_KEY"))
+	case "openai-compatible":
+		// Keep the existing custom endpoint and xAI fallback behavior.
+	default:
+		// Reject misspelled providers rather than routing a key to the wrong host.
+		llmBaseURL, llmAPIKey = "", ""
+	}
 	cfg := &Config{
 		DataDir:             getEnv("DESK_DATA_DIR", defaultDataDir),
 		EnvFilesLoaded:      loaded,
@@ -171,9 +188,9 @@ func LoadConfig(envPath string) *Config {
 		GrokCooldownSec:     getEnvFloat("DESK_GROK_COOLDOWN_SEC", 0.0),
 		XAIAPIKey:           strings.TrimSpace(lookup("XAI_API_KEY")),
         LLMEnabled:          strings.EqualFold(getEnv("DESK_LLM_ENABLED", "false"), "true"),
-        LLMBaseURL:          getEnv("DESK_LLM_BASE_URL", "https://api.x.ai/v1"),
-        LLMModel:            getEnv("DESK_LLM_MODEL", getEnv("DESK_GROK_MODEL", "grok-4.7")),
-        LLMAPIKey:           getEnv("DESK_LLM_API_KEY", strings.TrimSpace(lookup("XAI_API_KEY"))),
+        LLMBaseURL:          llmBaseURL,
+        LLMModel:            llmModel,
+        LLMAPIKey:           llmAPIKey,
 		Bind:                getEnv("DESK_BIND", "127.0.0.1"),
 		Port:                getEnvInt("DESK_PORT", 8788),
 		Mode:                strings.ToLower(getEnv("DESK_MODE", "demo")),
