@@ -3,6 +3,7 @@ name: Build Android APK (Grok Bot Desk)
 on:
   push:
     branches: [ main ]
+  pull_request:
   workflow_dispatch:
 
 jobs:
@@ -27,42 +28,25 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Preinstalled Android NDK & SDK
+      - name: Install Android SDK and NDK
         run: |
-          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> $GITHUB_ENV
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          NDK_DIR=$(ls -d "$SDK/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -z "$NDK_DIR" ]; then
-            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-            "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
-            NDK_DIR="$SDK/ndk/26.3.11579264"
-          fi
-          echo "ANDROID_NDK_HOME=$NDK_DIR" >> $GITHUB_ENV
-          echo "Using NDK: $NDK_DIR"
-
-      - name: Install gomobile & build desk.aar
-        run: |
-          go install golang.org/x/mobile/cmd/gomobile@latest
-          go install golang.org/x/mobile/cmd/gobind@latest
-          export PATH="$PATH:$(go env GOPATH)/bin"
-          gomobile init
-          go get golang.org/x/mobile/bind
-          mkdir -p android-app/app/libs
-          gomobile bind -target=android -androidapi 24 -o android-app/app/libs/desk.aar ./pkg/deskmobile
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/26.3.11579264" >> "$GITHUB_ENV"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
-        run: |
-          cd android-app
-          gradle assembleDebug
-          ls -lh app/build/outputs/apk/debug/
+      - name: Build debug APK and Android test APK
+        run: ./scripts/build-apk.sh
 
       - name: Upload GrokBotDesk.apk
         uses: actions/upload-artifact@v4
         with:
           name: GrokBotDesk-APK
           path: android-app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

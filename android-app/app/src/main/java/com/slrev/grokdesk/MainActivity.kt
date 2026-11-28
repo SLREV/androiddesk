@@ -2,7 +2,15 @@ package com.slrev.grokdesk
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.util.AtomicFile
 import android.view.WindowManager
 import android.webkit.WebView
@@ -13,16 +21,33 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import desk.Desk
+import androidx.core.content.ContextCompat
 import java.io.File
-import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
-    private val worker = Executors.newSingleThreadExecutor()
     private val envFile by lazy { File(filesDir, ".env") }
-    private val dataDir by lazy { File(filesDir, "data").apply { mkdirs() } }
-    @Volatile private var destroyed = false
+    private lateinit var serviceStatus: TextView
+    private var binder: DeskService.LocalBinder? = null
+    private var bound = false
+    private var displayedUrl: String? = null
+    private val statusListener: (DeskService.Status) -> Unit = { status ->
+        serviceStatus.text = status.message
+        if (status.url != null && status.url != displayedUrl) {
+            displayedUrl = status.url
+            webView.loadUrl(status.url)
+        } else if (!status.enabled && displayedUrl != null) {
+            displayedUrl = null
+            webView.loadUrl("about:blank")
+        }
+    }
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            binder = service as? DeskService.LocalBinder
+            binder?.addListener(statusListener)
+        }
+        override fun onServiceDisconnected(name: ComponentName?) { binder = null; serviceStatus.text = "Layanan terputus" }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,25 +78,43 @@ class MainActivity : AppCompatActivity() {
             text = "Pengaturan .env / AI"
             setOnClickListener { showSettings() }
         }
+        serviceStatus = TextView(this).apply { text = "Layanan berhenti"; setPadding(16, 4, 16, 4) }
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(Button(context).apply { text = "Mulai layanan"; setOnClickListener { startDeskService(DeskService.ACTION_START) } }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(Button(context).apply { text = "Hentikan"; setOnClickListener { startDeskService(DeskService.ACTION_STOP) } }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(settingsButton)
+            addView(controls)
+            addView(serviceStatus)
             addView(webView, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         setContentView(layout)
-        startDesk()
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
     }
 
-    private fun startDesk() { worker.execute { startDeskOnWorker() } }
-
-    private fun startDeskOnWorker() {
-        if (destroyed) return
+    private fun startDeskService(action: String) {
         try {
-            val url = Desk.startDesk("127.0.0.1", 8789, "", dataDir.absolutePath, envFile.absolutePath)
-            runOnUiThread { if (!destroyed && url.isNotEmpty()) webView.loadUrl(url) }
-        } catch (e: Exception) {
-            runOnUiThread { if (!destroyed) Toast.makeText(this, "Gagal memulai desk: ${e.message}", Toast.LENGTH_LONG).show() }
+            val intent = Intent(this, DeskService::class.java).setAction(action)
+            if (action == DeskService.ACTION_STOP) startService(intent)
+            else ContextCompat.startForegroundService(this, intent)
+        } catch (_: RuntimeException) {
+            Toast.makeText(this, "Android menolak memulai layanan. Buka aplikasi dan coba lagi.", Toast.LENGTH_LONG).show()
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        bound = bindService(Intent(this, DeskService::class.java), connection, Context.BIND_AUTO_CREATE)
+    }
+
+    override fun onStop() {
+        if (bound) { binder?.removeListener(statusListener); unbindService(connection); binder = null; bound = false }
+        super.onStop()
     }
 
     private fun showSettings() {
@@ -106,11 +149,13 @@ class MainActivity : AppCompatActivity() {
                     output.write(content.toByteArray(Charsets.UTF_8))
                     atomic.finishWrite(output)
                     dialog.dismiss()
-                    webView.loadUrl("about:blank")
-                    Toast.makeText(this, "Disimpan. Memulai ulang desk…", Toast.LENGTH_LONG).show()
-                    worker.execute {
-                        try { Desk.stopDesk() } catch (_: Exception) { }
-                        startDeskOnWorker()
+                    if (DeskService.preferences(this).getBoolean(DeskService.KEY_ENABLED, false)) {
+                        displayedUrl = null
+                        webView.loadUrl("about:blank")
+                        Toast.makeText(this, "Disimpan. Memulai ulang desk…", Toast.LENGTH_LONG).show()
+                        startDeskService(DeskService.ACTION_RELOAD)
+                    } else {
+                        Toast.makeText(this, "Disimpan. Mulai layanan untuk menerapkan pengaturan.", Toast.LENGTH_LONG).show()
                     }
                 } catch (e: Exception) {
                     if (output != null) atomic.failWrite(output)
@@ -122,10 +167,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        destroyed = true
         webView.destroy()
-        worker.execute { try { Desk.stopDesk() } catch (_: Exception) { } }
-        worker.shutdown()
         super.onDestroy()
     }
 

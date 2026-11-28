@@ -1,0 +1,6 @@
+# Android / Gradle build output and generated gomobile archive
+.gradle/
+android-app/local.properties
+android-app/app/libs/
+**/build/
+.env

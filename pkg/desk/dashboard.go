@@ -91,6 +91,9 @@ func (s *Server) Start() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+		actualPort = tcpAddr.Port
+	}
 	s.cfg.Port = actualPort
 
 	s.mu.Lock()
@@ -122,7 +125,12 @@ func (s *Server) Stop() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return srv.Shutdown(ctx)
+	if err := srv.Shutdown(ctx); err != nil {
+		// SSE connections can outlive graceful shutdown. Close them so the
+		// mobile controller can reliably reload and bind a fresh server.
+		return srv.Close()
+	}
+	return nil
 }
 
 func tokenEqual(a, b string) bool {
