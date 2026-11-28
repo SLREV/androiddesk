@@ -50,6 +50,10 @@ type Config struct {
 	GrokModel           string
 	GrokCooldownSec     float64
 	XAIAPIKey           string
+	LLMBaseURL          string
+	LLMModel            string
+	LLMAPIKey           string
+	LLMEnabled          bool
 	Bind                string
 	Port                int
 	Mode                string
@@ -63,41 +67,32 @@ type Config struct {
 }
 
 // LoadDotEnvFile loads KEY=VALUE pairs from a .env file without overriding existing env vars.
-func LoadDotEnvFile(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
+func readDotEnvFile(path string) (map[string]string, error) {
+ f, err := os.Open(path)
+ if err != nil { return nil, err }
+ defer f.Close()
+ values := map[string]string{}
+ scanner := bufio.NewScanner(f)
+ for scanner.Scan() {
+  line := strings.TrimSpace(scanner.Text())
+  if line == "" || strings.HasPrefix(line, "#") { continue }
+  line = strings.TrimPrefix(line, "export ")
+  idx := strings.IndexByte(line, '=')
+  if idx <= 0 { continue }
+  key, val := strings.TrimSpace(line[:idx]), strings.TrimSpace(line[idx+1:])
+  if !isValidEnvKey(key) { continue }
+  if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) { val = val[1:len(val)-1] } else if i := strings.Index(val, " #"); i >= 0 { val = strings.TrimSpace(val[:i]) }
+  values[key] = val
+ }
+ return values, scanner.Err()
+}
 
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.HasPrefix(line, "export ") {
-			line = strings.TrimSpace(line[7:])
-		}
-		idx := strings.IndexByte(line, '=')
-		if idx <= 0 {
-			continue
-		}
-		key := strings.TrimSpace(line[:idx])
-		if !isValidEnvKey(key) {
-			continue
-		}
-		val := strings.TrimSpace(line[idx+1:])
-		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
-			val = val[1 : len(val)-1]
-		} else if cIdx := strings.Index(val, " #"); cIdx >= 0 {
-			val = strings.TrimSpace(val[:cIdx])
-		}
-		if _, exists := os.LookupEnv(key); !exists {
-			_ = os.Setenv(key, val)
-		}
-	}
-	return true
+// LoadDotEnvFile is retained for callers that explicitly want process environment mutation.
+func LoadDotEnvFile(path string) bool {
+ values, err := readDotEnvFile(path)
+ if err != nil { return false }
+ for key, val := range values { if _, exists := os.LookupEnv(key); !exists { _ = os.Setenv(key, val) } }
+ return true
 }
 
 func isValidEnvKey(k string) bool {
@@ -132,6 +127,7 @@ func LoadConfig(envPath string) *Config {
 
 	seen := map[string]bool{}
 	var loaded []string
+	values := map[string]string{}
 	for _, p := range candidates {
 		abs, err := filepath.Abs(p)
 		if err != nil {
@@ -141,11 +137,19 @@ func LoadConfig(envPath string) *Config {
 			continue
 		}
 		seen[abs] = true
-		if LoadDotEnvFile(abs) {
-			loaded = append(loaded, abs)
-		}
+		if fileValues, err := readDotEnvFile(abs); err == nil {
+            loaded = append(loaded, abs)
+            for k, v := range fileValues { if _, exists := values[k]; !exists { values[k] = v } }
+        }
 	}
 
+	lookup := func(key string) string {
+        if value, ok := os.LookupEnv(key); ok { return value }
+        return values[key]
+    }
+    getEnv := func(key, fallback string) string { if v := strings.TrimSpace(lookup(key)); v != "" { return v }; return fallback }
+    getEnvFloat := func(key string, fallback float64) float64 { if v, err := strconv.ParseFloat(strings.TrimSpace(lookup(key)), 64); err == nil { return v }; return fallback }
+    getEnvInt := func(key string, fallback int) int { if v, err := strconv.Atoi(strings.TrimSpace(lookup(key))); err == nil { return v }; return fallback }
 	defaultDataDir := "data"
 	if exe, err := os.Executable(); err == nil {
 		defaultDataDir = filepath.Join(filepath.Dir(exe), "data")
@@ -160,19 +164,23 @@ func LoadConfig(envPath string) *Config {
 		EnvFilesLoaded:      loaded,
 		ExecutionMode:       execMode,
 		Paper:               execMode != "live",
-		LiveConfirm:         strings.TrimSpace(os.Getenv("DESK_LIVE_CONFIRM")),
+		LiveConfirm:         strings.TrimSpace(lookup("DESK_LIVE_CONFIRM")),
 		MaxLiveTradeUSD:     getEnvFloat("DESK_MAX_LIVE_TRADE_USD", 5.0),
 		MinSolForGas:        getEnvFloat("DESK_MIN_SOL_FOR_GAS", 0.01),
 		GrokModel:           getEnv("DESK_GROK_MODEL", "grok-4.7"),
 		GrokCooldownSec:     getEnvFloat("DESK_GROK_COOLDOWN_SEC", 0.0),
-		XAIAPIKey:           strings.TrimSpace(os.Getenv("XAI_API_KEY")),
+		XAIAPIKey:           strings.TrimSpace(lookup("XAI_API_KEY")),
+        LLMEnabled:          strings.EqualFold(getEnv("DESK_LLM_ENABLED", "false"), "true"),
+        LLMBaseURL:          getEnv("DESK_LLM_BASE_URL", "https://api.x.ai/v1"),
+        LLMModel:            getEnv("DESK_LLM_MODEL", getEnv("DESK_GROK_MODEL", "grok-4.7")),
+        LLMAPIKey:           getEnv("DESK_LLM_API_KEY", strings.TrimSpace(lookup("XAI_API_KEY"))),
 		Bind:                getEnv("DESK_BIND", "127.0.0.1"),
 		Port:                getEnvInt("DESK_PORT", 8788),
 		Mode:                strings.ToLower(getEnv("DESK_MODE", "demo")),
 		IntervalSec:         getEnvFloat("DESK_INTERVAL_SEC", 8.0),
-		SolanaRPCURL:        strings.TrimSpace(os.Getenv("SOLANA_RPC_URL")),
-		SolanaPublicKey:     strings.TrimSpace(os.Getenv("SOLANA_PUBLIC_KEY")),
-		SolanaPrivateKey:    strings.TrimSpace(os.Getenv("SOLANA_PRIVATE_KEY")),
+		SolanaRPCURL:        strings.TrimSpace(lookup("SOLANA_RPC_URL")),
+		SolanaPublicKey:     strings.TrimSpace(lookup("SOLANA_PUBLIC_KEY")),
+		SolanaPrivateKey:    strings.TrimSpace(lookup("SOLANA_PRIVATE_KEY")),
 		JupiterSwapURL:      getEnv("DESK_JUPITER_SWAP_URL", "https://lite-api.jup.ag/swap/v1/swap"),
 		SlippageBps:         getEnvInt("DESK_SLIPPAGE_BPS", 150),
 		PriorityFeeLamports: getEnvInt("DESK_PRIORITY_FEE_LAMPORTS", 50000),
@@ -185,19 +193,7 @@ func LoadConfig(envPath string) *Config {
 
 // IsLiveExecutionArmed checks the double-lock safety guard.
 func (c *Config) IsLiveExecutionArmed() (bool, string) {
-	if c.Paper {
-		return false, "PAPER=True (mode paper aktif)"
-	}
-	if c.LiveConfirm != LiveConfirmPhrase {
-		return false, "DESK_LIVE_CONFIRM harus diisi '" + LiveConfirmPhrase + "'"
-	}
-	if c.SolanaRPCURL == "" {
-		return false, "SOLANA_RPC_URL belum diset"
-	}
-	if c.SolanaPrivateKey == "" {
-		return false, "SOLANA_PRIVATE_KEY belum diset"
-	}
-	return true, "armed (live on-chain burner cap)"
+ return false, "Live trading dinonaktifkan: validasi keamanan dan transaksi belum memadai. Gunakan paper/dryrun."
 }
 
 func (c *Config) StopFilePath() string  { return filepath.Join(c.DataDir, "STOP") }

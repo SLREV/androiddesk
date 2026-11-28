@@ -314,9 +314,9 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	}
 	switch req.Action {
 	case "stop":
-		_ = s.crew.TriggerStop("manual_dashboard_stop")
+        if err := s.crew.TriggerStop("manual_dashboard_stop"); err != nil { http.Error(w, "stop failed", http.StatusInternalServerError); return }
 	case "resume":
-		_ = s.crew.Resume()
+        if err := s.crew.Resume(); err != nil { http.Error(w, "resume failed", http.StatusInternalServerError); return }
 	case "mode", "set_mode":
 		s.crew.SetMode(req.Mode)
 	default:
@@ -337,6 +337,13 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.crew.mu.Lock()
+    for _, pos := range s.crew.state.OpenPositions {
+        if !pos.Paper {
+            s.crew.mu.Unlock()
+            http.Error(w, "reset blocked: live positions require manual reconciliation", http.StatusConflict)
+            return
+        }
+    }
 	s.crew.state.EquityUSD = EquityStartUSD
 	s.crew.state.RealizedPnLUSD = 0
 	s.crew.state.UnrealizedPnL = 0
