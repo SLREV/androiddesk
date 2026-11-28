@@ -53,6 +53,16 @@ The preset uses Vercel's fixed HTTPS endpoint `https://ai-gateway.vercel.sh/v1/c
 
 To use xAI or a custom OpenAI-compatible endpoint again, remove `DESK_LLM_PROVIDER` or set it to `openai-compatible` and configure `DESK_LLM_BASE_URL`, `DESK_LLM_MODEL`, and `DESK_LLM_API_KEY` (or the legacy xAI settings). An unknown provider name fails closed. API calls remain optional, may incur charges, and are advisory only; live trading remains disabled.
 
+## Transaction safeguards and live readiness
+
+For the requested future live mode, configuration is capped at **$1 per trade, $5 in purchases per day, and $2 in daily losses**; values may be reduced but not raised. These are currently configuration checks only: there is **no durable daily spending/loss ledger yet**, so the daily caps are not enforced against transactions. Live trading, signing and broadcasting remain locked. The Scout/Filter rejects missing or invalid security data; a verified token-risk source, including independent on-chain validation, has not yet been integrated.
+
+Signing and transaction broadcast are blocked independently of execution mode, including direct broadcast calls. Dry-run quotes must match the requested mints, input and swap mode, have a valid minimum output and no more than 5% configured slippage. Invalid amounts, inconsistent 64-byte keypairs, malformed balances, failed or incomplete simulation responses and oversized responses are rejected. A STOP during a dry-run prevents recording a new position. Provider responses do not establish transaction safety, and dry-run SOL prices may use a fallback; simulation is not an on-chain confirmation.
+
+Paper positions use a -6% hard stop and trailing floors of 0%, 12%, 35%, and 80% after peak gains of 12%, 25%, 60%, and 120%, respectively. These are simulated signals; when live-feed prices are unavailable, paper exits are deferred rather than based on stale quotes. They do not sell any real holdings and cannot guarantee execution at a particular price.
+
+**Live trading is still disabled.** Before any live functionality can be considered, it needs verified token and liquidity data, trusted fresh prices and quote-age/price-impact checks, independent decoding and validation of transaction instructions and signers, fee and spending limits, preflight, confirmation and durable reconciliation of submitted/unknown transactions, and an independent security review. Previously opened live positions require manual reconciliation; do not rely on this app to manage them.
+
 ## Known limitations
 
 Android may stop or delay the foreground service as described above. The app cannot reliably monitor positions around the clock. There is no transaction confirmation/reconciliation, verified token safety feed, or full independent security audit. Never rely on the dashboard to manage real assets. The app requires internet to obtain live market data or call a provider; it does not include an API subscription or payment mechanism.

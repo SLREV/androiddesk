@@ -464,7 +464,10 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 	return map[string]any{
 		"stopped":            st.Stopped,
 		"live_armed":         st.LiveArmed,
+		"live_status":        st.LiveStatus,
 		"max_live_trade_usd": s.cfg.MaxLiveTradeUSD,
+		"max_daily_buy_usd":  s.cfg.MaxDailyBuyUSD,
+		"max_daily_loss_usd": s.cfg.MaxDailyLossUSD,
 		"paper":              st.Paper,
 		"mode":               st.Mode,
 		"equity_usd":         st.EquityUSD,

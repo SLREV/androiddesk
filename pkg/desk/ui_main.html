@@ -102,6 +102,7 @@
     </div>
   </div>
 
+  <div class="card" id="liveNotice" role="status" style="display:none;color:var(--amber)"></div>
   <div class="ticker" id="ticker"><span class="muted">Menunggu sinyal Scout…</span></div>
 
   <div class="card">
@@ -176,6 +177,9 @@
     const execLabel = st.live_armed ? `LIVE ON-CHAIN (cap $${Number(st.max_live_trade_usd||5).toFixed(0)})` : (st.paper ? "paper" : "live-locked");
     $("#modeTag").textContent = "· " + execLabel + " · " + (st.mode || "demo");
     $("#modeBtn").textContent = "Mode: " + ((st.mode||"demo") === "live" ? "Live" : "Demo");
+    const notice = $("#liveNotice");
+    notice.style.display = !st.live_armed && (st.mode === "live" || !st.paper) ? "block" : "none";
+    notice.textContent = "Transaksi live terkunci. " + (st.live_status || "Pemeriksaan token dan rekonsiliasi transaksi belum siap.") + " Batas harian belum ditegakkan; ini bukan saldo atau laporan trading live.";
 
     const eq = Number(st.equity_usd || 0);
     const pnl = Number(st.pnl_usd || 0);

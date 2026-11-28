@@ -2,7 +2,10 @@ package desk
 
 import (
 	"bufio"
+	"errors"
+	"fmt"
 	"os"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -10,6 +13,10 @@ import (
 
 const (
 	LiveConfirmPhrase      = "I_UNDERSTAND_REAL_MONEY"
+	// Upper bounds requested by the user; these are not permission to trade.
+	HardMaxLiveTradeUSD    = 1.0
+	HardMaxDailyBuyUSD     = 5.0
+	HardMaxDailyLossUSD    = 2.0
 	EquityStartUSD         = 150.0
 	MaxSizePct             = 0.08
 	MaxOpenPositions       = 3
@@ -46,6 +53,8 @@ type Config struct {
 	Paper               bool
 	LiveConfirm         string
 	MaxLiveTradeUSD     float64
+	MaxDailyBuyUSD      float64
+	MaxDailyLossUSD     float64
 	MinSolForGas        float64
 	GrokModel           string
 	GrokCooldownSec     float64
@@ -150,6 +159,14 @@ func LoadConfig(envPath string) *Config {
     getEnv := func(key, fallback string) string { if v := strings.TrimSpace(lookup(key)); v != "" { return v }; return fallback }
     getEnvFloat := func(key string, fallback float64) float64 { if v, err := strconv.ParseFloat(strings.TrimSpace(lookup(key)), 64); err == nil { return v }; return fallback }
     getEnvInt := func(key string, fallback int) int { if v, err := strconv.Atoi(strings.TrimSpace(lookup(key))); err == nil { return v }; return fallback }
+    // Malformed explicit safety limits must fail closed, not silently fall back.
+    safetyLimit := func(key string, fallback float64) float64 {
+        raw := strings.TrimSpace(lookup(key))
+        if raw == "" { return fallback }
+        value, err := strconv.ParseFloat(raw, 64)
+        if err != nil || math.IsNaN(value) || math.IsInf(value, 0) { return 0 }
+        return value
+    }
 	defaultDataDir := "data"
 	if exe, err := os.Executable(); err == nil {
 		defaultDataDir = filepath.Join(filepath.Dir(exe), "data")
@@ -182,7 +199,9 @@ func LoadConfig(envPath string) *Config {
 		ExecutionMode:       execMode,
 		Paper:               execMode != "live",
 		LiveConfirm:         strings.TrimSpace(lookup("DESK_LIVE_CONFIRM")),
-		MaxLiveTradeUSD:     getEnvFloat("DESK_MAX_LIVE_TRADE_USD", 5.0),
+		MaxLiveTradeUSD:     safetyLimit("DESK_MAX_LIVE_TRADE_USD", HardMaxLiveTradeUSD),
+		MaxDailyBuyUSD:      safetyLimit("DESK_MAX_DAILY_BUY_USD", HardMaxDailyBuyUSD),
+		MaxDailyLossUSD:     safetyLimit("DESK_MAX_DAILY_LOSS_USD", HardMaxDailyLossUSD),
 		MinSolForGas:        getEnvFloat("DESK_MIN_SOL_FOR_GAS", 0.01),
 		GrokModel:           getEnv("DESK_GROK_MODEL", "grok-4.7"),
 		GrokCooldownSec:     getEnvFloat("DESK_GROK_COOLDOWN_SEC", 0.0),
@@ -210,7 +229,25 @@ func LoadConfig(envPath string) *Config {
 
 // IsLiveExecutionArmed checks the double-lock safety guard.
 func (c *Config) IsLiveExecutionArmed() (bool, string) {
+ if err := c.validateLiveLimits(); err != nil { return false, err.Error() }
  return false, "Live trading dinonaktifkan: validasi keamanan dan transaksi belum memadai. Gunakan paper/dryrun."
+}
+
+// validateLiveLimits checks configured upper bounds only. It is not a daily
+// spending/loss ledger and must never be used to authorize broadcasting.
+func (c *Config) validateLiveLimits() error {
+    limits := []struct { name string; value, max float64 }{
+        {"DESK_MAX_LIVE_TRADE_USD", c.MaxLiveTradeUSD, HardMaxLiveTradeUSD},
+        {"DESK_MAX_DAILY_BUY_USD", c.MaxDailyBuyUSD, HardMaxDailyBuyUSD},
+        {"DESK_MAX_DAILY_LOSS_USD", c.MaxDailyLossUSD, HardMaxDailyLossUSD},
+    }
+    for _, limit := range limits {
+        if math.IsNaN(limit.value) || math.IsInf(limit.value, 0) || limit.value <= 0 || limit.value > limit.max {
+            return fmt.Errorf("%s harus lebih dari 0 dan tidak melebihi $%.2f", limit.name, limit.max)
+        }
+    }
+    if c.MaxLiveTradeUSD > c.MaxDailyBuyUSD { return errors.New("batas per trade melebihi batas pembelian harian") }
+    return nil
 }
 
 func (c *Config) StopFilePath() string  { return filepath.Join(c.DataDir, "STOP") }
