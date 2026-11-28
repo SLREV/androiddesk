@@ -4,7 +4,7 @@ Android app with a local Go dashboard. **This is experimental and not suitable f
 
 ## Build APK
 
-GitHub Actions builds on pull requests, pushes to `main`, and manual dispatch. Download the **GrokBotDesk-APK** artifact from a successful workflow run; it contains `app-debug.apk`, a debug-signed APK, not a signed release. The workflow also compiles an Android instrumentation test APK, but does not run it on an emulator.
+GitHub Actions builds on pull requests, pushes to `main`, and manual dispatch. Download the **GrokBotDesk-APK** artifact from a successful workflow run; it contains `app-debug.apk`, a debug-signed APK, not a signed release. The workflow runs Android local unit tests and compiles an Android instrumentation test APK, but does not run instrumentation tests on an emulator.
 
 For a local build on Linux/macOS, install Go 1.24, Java 17, Gradle 8.7, Android SDK platform 34, Android NDK, and the Android command-line tools. Set `ANDROID_HOME` (and, if necessary, `ANDROID_NDK_HOME`), then run:
 
@@ -23,7 +23,7 @@ This is **not a 24/7 guarantee**: Android or device vendors can restrict or kill
 
 ## Android configuration
 
-Tap **Pengaturan .env / AI**, edit one `KEY=VALUE` per line, and save to restart the desk. See `.env.example`. Configuration is stored in app-private storage, not encrypted separately; Android backup and screenshots are disabled. Never use a valuable wallet or share your API keys. An existing external `.env` is copied to private storage on first use; delete the old external copy yourself. New versions store dashboard state in private storage; old external state is not automatically migrated.
+Tap the small **gear icon** beside the service controls to open structured AI and Solana wallet settings. Enter a new API key or private key to replace it; leave the field blank to keep the saved key, or use the corresponding delete checkbox. Keys are masked in the form and are not prefilled. The advanced raw `.env` editor is available after an explicit warning and displays secrets in plain text. Saving restarts a running desk. See `.env.example`. Configuration and keys are stored in app-private storage, **not encrypted separately**; Android backup and screenshots are disabled. Never use a valuable wallet or share your keys. The private-key field is for configuration only: live trading remains locked and saving a key does not enable transactions. An existing external `.env` is copied to private storage on first use; delete the old external copy yourself. New versions store dashboard state in private storage; old external state is not automatically migrated.
 
 ## Optional AI advice
 
@@ -40,7 +40,7 @@ Use any HTTPS provider supporting the OpenAI-compatible `POST /v1/chat/completio
 
 ### Vercel AI Gateway
 
-In Android settings tap **Pakai Vercel AI Gateway**, enter your Vercel AI Gateway API key in `AI_GATEWAY_API_KEY`, choose a model if desired, and save. The button enables advice and replaces the selected model with `openai/gpt-4o-mini`; other `.env` settings are retained. Alternatively, configure manually:
+In Android settings, enable AI advice, choose **vercel**, enter your Vercel AI Gateway key and a model such as `openai/gpt-4o-mini`, and save. Other `.env` settings are retained. Alternatively, configure manually in the advanced editor:
 
 ```dotenv
 DESK_LLM_PROVIDER=vercel

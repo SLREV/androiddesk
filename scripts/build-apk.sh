@@ -28,6 +28,6 @@ mkdir -p "$ROOT/android-app/app/libs"
 )
 (
   cd "$ROOT/android-app"
-  gradle --no-daemon assembleDebug assembleDebugAndroidTest
+  gradle --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
 )
 echo "Debug APK: $ROOT/android-app/app/build/outputs/apk/debug/app-debug.apk"
