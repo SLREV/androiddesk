@@ -4,7 +4,7 @@ Android app with a local Go dashboard. **This is experimental and not suitable f
 
 ## Build APK
 
-GitHub Actions builds on pull requests, pushes to `main`, and manual dispatch. Download the **GrokBotDesk-APK** artifact from a successful workflow run; it contains `app-debug.apk`, a debug-signed APK, not a signed release. The workflow also compiles an Android instrumentation test APK, but does not run it on an emulator.
+GitHub Actions builds on pull requests, pushes to `main`, and manual dispatch. Download the **GrokBotDesk-APK** artifact from a successful workflow run; it contains `app-debug.apk`, a debug-signed APK, not a signed release. The workflow runs Android local unit tests and compiles an Android instrumentation test APK, but does not run instrumentation tests on an emulator.
 
 For a local build on Linux/macOS, install Go 1.24, Java 17, Gradle 8.7, Android SDK platform 34, Android NDK, and the Android command-line tools. Set `ANDROID_HOME` (and, if necessary, `ANDROID_NDK_HOME`), then run:
 
@@ -23,7 +23,7 @@ This is **not a 24/7 guarantee**: Android or device vendors can restrict or kill
 
 ## Android configuration
 
-Tap **Pengaturan .env / AI**, edit one `KEY=VALUE` per line, and save to restart the desk. See `.env.example`. Configuration is stored in app-private storage, not encrypted separately; Android backup and screenshots are disabled. Never use a valuable wallet or share your API keys. An existing external `.env` is copied to private storage on first use; delete the old external copy yourself. New versions store dashboard state in private storage; old external state is not automatically migrated.
+Tap the small **gear icon** beside the service controls to open structured AI and Solana wallet settings. Enter a new API key or private key to replace it; leave the field blank to keep the saved key, or use the corresponding delete checkbox. Keys are masked in the form and are not prefilled. The advanced raw `.env` editor is available after an explicit warning and displays secrets in plain text. Saving restarts a running desk. See `.env.example`. Configuration and keys are stored in app-private storage, **not encrypted separately**; Android backup and screenshots are disabled. Never use a valuable wallet or share your keys. The private-key field is for configuration only: live trading remains locked and saving a key does not enable transactions. An existing external `.env` is copied to private storage on first use; delete the old external copy yourself. New versions store dashboard state in private storage; old external state is not automatically migrated.
 
 ## Optional AI advice
 
@@ -40,7 +40,7 @@ Use any HTTPS provider supporting the OpenAI-compatible `POST /v1/chat/completio
 
 ### Vercel AI Gateway
 
-In Android settings tap **Pakai Vercel AI Gateway**, enter your Vercel AI Gateway API key in `AI_GATEWAY_API_KEY`, choose a model if desired, and save. The button enables advice and replaces the selected model with `openai/gpt-4o-mini`; other `.env` settings are retained. Alternatively, configure manually:
+In Android settings, enable AI advice, choose **vercel**, enter your Vercel AI Gateway key and a model such as `openai/gpt-4o-mini`, and save. Other `.env` settings are retained. Alternatively, configure manually in the advanced editor:
 
 ```dotenv
 DESK_LLM_PROVIDER=vercel
@@ -52,6 +52,16 @@ AI_GATEWAY_API_KEY=your-vercel-ai-gateway-key
 The preset uses Vercel's fixed HTTPS endpoint `https://ai-gateway.vercel.sh/v1/chat/completions`, with a Gateway API key as a bearer token. It ignores `DESK_LLM_BASE_URL`, `DESK_LLM_API_KEY` and `XAI_API_KEY` so switching providers does not send an old provider's key to Vercel. Models use Vercel's `provider/model` IDs; availability and pricing depend on your Vercel account. See the [Vercel Chat Completions documentation](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions) and [model catalog](https://vercel.com/ai-gateway/models). No Vercel deployment is required.
 
 To use xAI or a custom OpenAI-compatible endpoint again, remove `DESK_LLM_PROVIDER` or set it to `openai-compatible` and configure `DESK_LLM_BASE_URL`, `DESK_LLM_MODEL`, and `DESK_LLM_API_KEY` (or the legacy xAI settings). An unknown provider name fails closed. API calls remain optional, may incur charges, and are advisory only; live trading remains disabled.
+
+## Transaction safeguards and live readiness
+
+For the requested future live mode, configuration is capped at **$1 per trade, $5 in purchases per day, and $2 in daily losses**; values may be reduced but not raised. These are currently configuration checks only: there is **no durable daily spending/loss ledger yet**, so the daily caps are not enforced against transactions. Live trading, signing and broadcasting remain locked. The Scout/Filter rejects missing or invalid security data; a verified token-risk source, including independent on-chain validation, has not yet been integrated.
+
+Signing and transaction broadcast are blocked independently of execution mode, including direct broadcast calls. Dry-run quotes must match the requested mints, input and swap mode, have a valid minimum output and no more than 5% configured slippage. Invalid amounts, inconsistent 64-byte keypairs, malformed balances, failed or incomplete simulation responses and oversized responses are rejected. A STOP during a dry-run prevents recording a new position. Provider responses do not establish transaction safety, and dry-run SOL prices may use a fallback; simulation is not an on-chain confirmation.
+
+Paper positions use a -6% hard stop and trailing floors of 0%, 12%, 35%, and 80% after peak gains of 12%, 25%, 60%, and 120%, respectively. These are simulated signals; when live-feed prices are unavailable, paper exits are deferred rather than based on stale quotes. They do not sell any real holdings and cannot guarantee execution at a particular price.
+
+**Live trading is still disabled.** Before any live functionality can be considered, it needs verified token and liquidity data, trusted fresh prices and quote-age/price-impact checks, independent decoding and validation of transaction instructions and signers, fee and spending limits, preflight, confirmation and durable reconciliation of submitted/unknown transactions, and an independent security review. Previously opened live positions require manual reconciliation; do not rely on this app to manage them.
 
 ## Known limitations
 

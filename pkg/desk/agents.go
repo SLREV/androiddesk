@@ -57,7 +57,7 @@ func NewCrew(cfg *Config) *Crew {
 	}
 	c.loadState()
 	c.state.Stopped = c.isStopFilePresent()
-	if !cfg.Paper && c.wallet.PublicKey() != "" {
+	if armed && !cfg.Paper && c.wallet.PublicKey() != "" {
 		if balSOL, err := c.wallet.GetBalanceSOL(c.wallet.PublicKey()); err == nil {
 			realUSD := round2(balSOL * c.wallet.fetchSolPriceUSD())
 			if realUSD > 0 {
@@ -435,6 +435,14 @@ func runFilter(t TokenCandidate) (bool, string) {
 	if !t.DataComplete || t.Mint == "" || t.Symbol == "" || t.PriceUSD <= 0 {
 		return false, "rule #8: incomplete/missing data (fail-closed)"
 	}
+    // NaN, infinity and impossible percentages must not pass comparisons.
+    metrics := []float64{t.PriceUSD, t.LiquidityUSD, t.VolumeH1USD, t.ChangeH1Pct, t.Top10Pct, t.DevPct, t.BundledPct}
+    for _, value := range metrics {
+        if math.IsNaN(value) || math.IsInf(value, 0) { return false, "rule #8: invalid numeric data" }
+    }
+    if t.LiquidityUSD < 0 || t.VolumeH1USD < 0 || t.ChangeH1Pct < -100 || t.Top10Pct < 0 || t.Top10Pct > 100 || t.DevPct < 0 || t.DevPct > 100 || t.BundledPct < 0 || t.BundledPct > 100 {
+        return false, "rule #8: invalid numeric data"
+    }
 	if t.LiquidityUSD < 40000.0 {
 		return false, fmt.Sprintf("rule #1: liq $%.0f < $40k", t.LiquidityUSD)
 	}
@@ -527,6 +535,9 @@ func (c *Crew) runExecutor(t TokenCandidate) {
 		if res.Error != "" {
 			c.addLogLocked("Wallet", "WARN", fmt.Sprintf("%s BUY %s failed: %s", strings.ToUpper(res.Mode), t.Symbol, res.Error))
             return
+		} else if !res.SimOK {
+			c.addLogLocked("Wallet", "WARN", "Simulation failed")
+			return
 		} else if isLiveExec {
 			txSig = res.Signature
 			c.addLogLocked("Wallet", "INFO", fmt.Sprintf("LIVE BUY %s tx=%s", t.Symbol, txSig))
@@ -534,6 +545,8 @@ func (c *Crew) runExecutor(t TokenCandidate) {
 			c.addLogLocked("Wallet", "INFO", fmt.Sprintf("DRYRUN SIM OK %s out=%s", t.Symbol, res.OutAmount))
 		}
 	}
+	// STOP may have been activated while the network simulation was in progress.
+	if c.state.Stopped || c.isStopFilePresent() { return }
 
 	c.posSeq++
 	pos := Position{
@@ -601,30 +614,26 @@ func (c *Crew) runRiskPass(mode string) {
             remaining = append(remaining, pos)
             continue
         }
-		// Update price (demo random walk or live DexScreener quote)
+		// Never simulate a live-feed exit using a stale price.
 		if mode == "demo" {
 			delta := (c.rng.Float64() - 0.46) * 0.14
 			pos.CurrentPrice = round6(math.Max(0.000001, pos.CurrentPrice*(1.0+delta)))
 		} else if px, ok := livePrices[pos.Mint]; ok && px > 0 {
 			pos.CurrentPrice = px
+		} else {
+			c.addLogLocked("Risk", "WARN", "No fresh price for "+pos.Symbol+"; paper exit deferred")
+			remaining = append(remaining, pos)
+			continue
 		}
-		if pos.CurrentPrice > pos.PeakPrice {
-			pos.PeakPrice = pos.CurrentPrice
+		pnlPct, floor, peakPrice, stopTriggered, err := evaluatePaperStop(pos.EntryPrice, pos.PeakPrice, pos.CurrentPrice)
+		if err != nil {
+			c.addLogLocked("Risk", "WARN", "Invalid position price for "+pos.Symbol+"; paper exit deferred")
+			remaining = append(remaining, pos)
+			continue
 		}
-
-		pnlPct := ((pos.CurrentPrice - pos.EntryPrice) / pos.EntryPrice) * 100.0
-		peakPct := ((pos.PeakPrice - pos.EntryPrice) / pos.EntryPrice) * 100.0
+		pos.PeakPrice = peakPrice
 		pos.PnLPct = round2(pnlPct)
 		pos.PnLUSD = round2(pos.SizeUSD * pos.RemainingFrac * (pnlPct / 100.0))
-
-		// Trailing stop floor
-		floor := StopPct
-		for _, lvl := range TrailLevels {
-			if peakPct >= lvl.PeakPct {
-				floor = lvl.FloorPct
-				break
-			}
-		}
 		pos.StopFloorPct = floor
 
 		// Take-half at +100%
@@ -649,7 +658,7 @@ func (c *Crew) runRiskPass(mode string) {
 		// Exit checks
 		holdHours := float64(nowUnix-pos.OpenedUnix) / 3600.0
 		exitReason := ""
-		if pnlPct <= floor {
+		if stopTriggered {
 			if floor < 0 {
 				exitReason = fmt.Sprintf("hard_stop (%.1f%% <= %.1f%%)", pnlPct, floor)
 			} else {

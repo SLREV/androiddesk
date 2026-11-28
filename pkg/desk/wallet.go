@@ -3,11 +3,11 @@ package desk
 import (
 	"bytes"
 	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -17,8 +17,7 @@ import (
 	"time"
 )
 
-// WalletClient handles Solana JSON-RPC, Jupiter Quote/Swap, Stage 2 simulateTransaction,
-// and Stage 3 pure-Go Ed25519 signing + sendTransaction (0 external dependencies).
+// WalletClient supports quote and simulation only. Signing and broadcasting are disabled.
 type WalletClient struct {
 	cfg        *Config
 	httpClient *http.Client
@@ -32,12 +31,13 @@ func NewWalletClient(cfg *Config) *WalletClient {
 	w := &WalletClient{
 		cfg: cfg,
 		httpClient: &http.Client{
-			Timeout: 15 * time.Second,
+			Timeout:       15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		pubKeyB58: strings.TrimSpace(cfg.SolanaPublicKey),
 	}
 	if cfg.SolanaPrivateKey != "" {
-		if priv, pub, b58, err := parseSolanaPrivateKey(cfg.SolanaPrivateKey); err == nil {
+		if priv, pub, b58, err := parseSolanaPrivateKey(cfg.SolanaPrivateKey); err == nil && (w.pubKeyB58 == "" || w.pubKeyB58 == b58) {
 			w.privKey = priv
 			w.pubKey = pub
 			w.pubKeyB58 = b58
@@ -66,12 +66,15 @@ type SwapResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
-// ExecuteBuy runs Stage 2 (dryrun simulateTransaction) or Stage 3 (live signed sendTransaction)
-// swapping SOL -> targetMint for roughly usdAmount (capped by MaxLiveTradeUSD in live mode).
+// ExecuteBuy simulates a SOL -> token swap. Live execution is disabled.
 func (w *WalletClient) ExecuteBuy(targetMint string, usdAmount float64, live bool) SwapResult {
 	res := SwapResult{Mode: "dryrun"}
 	if live {
-		res.Mode = "live"
+		return SwapResult{Mode: "live", Error: "live execution disabled pending safety audit"}
+	}
+	if math.IsNaN(usdAmount) || math.IsInf(usdAmount, 0) || usdAmount <= 0 {
+		res.Error = "invalid buy amount"
+		return res
 	}
 	if w.cfg.SolanaRPCURL == "" {
 		res.Error = "SOLANA_RPC_URL belum diset"
@@ -81,43 +84,27 @@ func (w *WalletClient) ExecuteBuy(targetMint string, usdAmount float64, live boo
 		res.Error = "SOLANA_PUBLIC_KEY / SOLANA_PRIVATE_KEY belum diset"
 		return res
 	}
-	if live && !w.HasSigner() {
-		res.Error = "SOLANA_PRIVATE_KEY tidak valid untuk signing"
-		return res
-	}
-
-	// Estimate SOL lamports (using conservative $150/SOL fallback if needed; capped by burner limit)
-	if live && usdAmount > w.cfg.MaxLiveTradeUSD {
-		usdAmount = w.cfg.MaxLiveTradeUSD
-	}
+	// Dry-run estimation only; the fallback price is not suitable for real trading.
 	solPrice := w.fetchSolPriceUSD()
 	solAmount := usdAmount / solPrice
+	if math.IsNaN(solAmount) || math.IsInf(solAmount, 0) || solAmount*1e9 >= float64(math.MaxUint64) || solAmount*1e9 < 100000 {
+		res.Error = "buy amount outside supported range"
+		return res
+	}
 	lamports := uint64(solAmount * 1e9)
-	if lamports < 100000 {
-		lamports = 100000 // min 0.0001 SOL
-	}
 
-	// Gas balance guard in live mode
-	if live {
-		bal, err := w.GetBalanceSOL(w.pubKeyB58)
-		if err != nil {
-			res.Error = "gagal cek saldo SOL: " + err.Error()
-			return res
-		}
-		if bal < solAmount+w.cfg.MinSolForGas {
-			res.Error = fmt.Sprintf("saldo SOL %.4f kurang (butuh %.4f + gas %.4f)", bal, solAmount, w.cfg.MinSolForGas)
-			return res
-		}
-	}
-
-	return w.swapTokens(SolMint, targetMint, strconv.FormatUint(lamports, 10), live)
+	return w.swapTokens(SolMint, targetMint, strconv.FormatUint(lamports, 10), false)
 }
 
-// ExecuteSell sells a fraction (e.g. 0.5 for take-half, 1.0 for full exit) of tokenMint -> SOL.
+// ExecuteSell simulates selling a fraction of a token balance. Live execution is disabled.
 func (w *WalletClient) ExecuteSell(tokenMint string, frac float64, live bool) SwapResult {
-	res := SwapResult{Mode: "dryrun"}
 	if live {
-		res.Mode = "live"
+		return SwapResult{Mode: "live", Error: "live execution disabled pending safety audit"}
+	}
+	res := SwapResult{Mode: "dryrun"}
+	if math.IsNaN(frac) || math.IsInf(frac, 0) || frac <= 0 || frac > 1 {
+		res.Error = "invalid sell fraction"
+		return res
 	}
 	if w.cfg.SolanaRPCURL == "" || w.pubKeyB58 == "" {
 		res.Error = "RPC / wallet belum diset"
@@ -128,64 +115,50 @@ func (w *WalletClient) ExecuteSell(tokenMint string, frac float64, live bool) Sw
 		res.Error = "saldo token 0 atau gagal baca SPL balance"
 		return res
 	}
-	sellRaw := uint64(float64(rawBal) * frac)
-	if sellRaw == 0 {
-		sellRaw = rawBal
+	// Multiplying through a rational avoids float64 overflow or rounding a large
+	// balance up to a full sale. Never replace a tiny fraction with the full balance.
+	fraction := new(big.Rat).SetFloat64(frac)
+	amount := new(big.Int).Mul(new(big.Int).SetUint64(rawBal), fraction.Num())
+	amount.Quo(amount, fraction.Denom())
+	if amount.Sign() <= 0 || !amount.IsUint64() {
+		res.Error = "sell amount rounds to zero or exceeds balance"
+		return res
 	}
-	return w.swapTokens(tokenMint, SolMint, strconv.FormatUint(sellRaw, 10), live)
+	return w.swapTokens(tokenMint, SolMint, amount.String(), false)
 }
 
 func (w *WalletClient) swapTokens(inputMint, outputMint, amountRaw string, live bool) SwapResult {
-	if live { return SwapResult{Mode: "live", Error: "live execution disabled pending safety audit"} }
-	res := SwapResult{Mode: "dryrun"}
 	if live {
-		res.Mode = "live"
+		return SwapResult{Mode: "live", Error: "live execution disabled pending safety audit"}
 	}
-
-	// 1. Jupiter Quote
+	res := SwapResult{Mode: "dryrun"}
 	quoteRaw, outAmt, err := w.GetJupiterQuote(inputMint, outputMint, amountRaw)
 	if err != nil {
 		res.Error = "Jupiter quote error: " + err.Error()
 		return res
 	}
 	res.OutAmount = outAmt
-
-	// 2. Jupiter Swap Transaction
 	txB64, err := w.BuildJupiterSwapTx(quoteRaw)
 	if err != nil {
 		res.Error = "Jupiter swap tx error: " + err.Error()
 		return res
 	}
-
-	// 3. Stage 2: Dry-Run simulateTransaction (no private key needed)
-	if !live {
-		ok, logs, err := w.SimulateTransaction(txB64)
-		res.SimOK = ok
-		res.SimLogs = logs
-		if err != nil {
-			res.Error = err.Error()
-		}
-		return res
-	}
-
-	// 4. Stage 3: Sign with Ed25519 and broadcast sendTransaction
-	signedB64, err := w.signSolanaTx(txB64)
+	ok, logs, err := w.SimulateTransaction(txB64)
+	res.SimOK, res.SimLogs = ok, logs
 	if err != nil {
-		res.Error = "sign tx error: " + err.Error()
-		return res
+		res.Error = err.Error()
+	} else if !ok {
+		res.Error = "transaction simulation failed"
 	}
-	sig, err := w.SendTransaction(signedB64)
-	if err != nil {
-		res.Error = "sendTransaction error: " + err.Error()
-		return res
-	}
-	res.SimOK = true
-	res.Signature = sig
 	return res
 }
 
 // GetJupiterQuote fetches a swap quote from Jupiter v1 API.
 func (w *WalletClient) GetJupiterQuote(inputMint, outputMint, amountRaw string) (json.RawMessage, string, error) {
+	amount, err := strconv.ParseUint(amountRaw, 10, 64)
+	if err != nil || amount == 0 || inputMint == "" || outputMint == "" || inputMint == outputMint || w.cfg.SlippageBps < 0 || w.cfg.SlippageBps > 500 {
+		return nil, "", errors.New("invalid quote request or slippage over 5%")
+	}
 	u, _ := url.Parse(JupiterQuoteURL)
 	q := u.Query()
 	q.Set("inputMint", inputMint)
@@ -196,20 +169,51 @@ func (w *WalletClient) GetJupiterQuote(inputMint, outputMint, amountRaw string) 
 
 	resp, err := w.httpClient.Get(u.String())
 	if err != nil {
-		return nil, "", err
+		return nil, "", errors.New("quote request failed")
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 200 {
-		return nil, "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 180))
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("quote HTTP %d", resp.StatusCode)
+	}
+	body, err := readLimitedResponse(resp.Body)
+	if err != nil {
+		return nil, "", err
 	}
 	var parsed struct {
-		OutAmount string `json:"outAmount"`
+		InputMint   string `json:"inputMint"`
+		OutputMint  string `json:"outputMint"`
+		InAmount    string `json:"inAmount"`
+		OutAmount   string `json:"outAmount"`
+		Threshold   string `json:"otherAmountThreshold"`
+		SwapMode    string `json:"swapMode"`
+		SlippageBps *int   `json:"slippageBps"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil || parsed.OutAmount == "" {
+	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, "", errors.New("invalid quote response")
 	}
+	in, inErr := strconv.ParseUint(parsed.InAmount, 10, 64)
+	out, outErr := strconv.ParseUint(parsed.OutAmount, 10, 64)
+	threshold, thresholdErr := strconv.ParseUint(parsed.Threshold, 10, 64)
+	if inErr != nil || outErr != nil || thresholdErr != nil || parsed.InputMint != inputMint || parsed.OutputMint != outputMint || in != amount || out == 0 || threshold == 0 || threshold > out || parsed.SwapMode != "ExactIn" || parsed.SlippageBps == nil || *parsed.SlippageBps < 0 || *parsed.SlippageBps > w.cfg.SlippageBps {
+		return nil, "", errors.New("quote does not match requested trade")
+	}
+	// Compute the minimum output with integer arithmetic, without overflowing uint64.
+	min := new(big.Int).Mul(new(big.Int).SetUint64(out), big.NewInt(int64(10000-w.cfg.SlippageBps)))
+	min.Quo(min, big.NewInt(10000))
+	if new(big.Int).SetUint64(threshold).Cmp(min) < 0 {
+		return nil, "", errors.New("quote minimum output exceeds slippage limit")
+	}
 	return json.RawMessage(body), parsed.OutAmount, nil
+}
+
+const maxWalletResponseBytes = 1 << 20
+
+func readLimitedResponse(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxWalletResponseBytes+1))
+	if err != nil || len(body) > maxWalletResponseBytes {
+		return nil, errors.New("invalid or oversized response")
+	}
+	return body, nil
 }
 
 // BuildJupiterSwapTx requests a serialized base64 transaction from Jupiter Swap API.
@@ -224,12 +228,15 @@ func (w *WalletClient) BuildJupiterSwapTx(quoteResponse json.RawMessage) (string
 	b, _ := json.Marshal(payload)
 	resp, err := w.httpClient.Post(w.cfg.JupiterSwapURL, "application/json", bytes.NewReader(b))
 	if err != nil {
-		return "", err
+		return "", errors.New("swap request failed")
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 180))
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("swap HTTP %d", resp.StatusCode)
+	}
+	body, err := readLimitedResponse(resp.Body)
+	if err != nil {
+		return "", err
 	}
 	var parsed struct {
 		SwapTransaction string `json:"swapTransaction"`
@@ -244,54 +251,30 @@ func (w *WalletClient) BuildJupiterSwapTx(quoteResponse json.RawMessage) (string
 func (w *WalletClient) SimulateTransaction(txB64 string) (bool, string, error) {
 	params := []any{
 		txB64,
-		map[string]any{
-			"encoding":               "base64",
-			"sigVerify":              false,
-			"replaceRecentBlockhash": true,
-			"commitment":             "processed",
-		},
+		map[string]any{"encoding": "base64", "sigVerify": false, "replaceRecentBlockhash": true, "commitment": "processed"},
 	}
 	raw, err := w.rpcCall("simulateTransaction", params)
 	if err != nil {
 		return false, "", err
 	}
 	var res struct {
-		Value struct {
-			Err  any      `json:"err"`
-			Logs []string `json:"logs"`
+		Value *struct {
+			Err  json.RawMessage `json:"err"`
+			Logs []string        `json:"logs"`
 		} `json:"value"`
 	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return false, "", err
+	if err := json.Unmarshal(raw, &res); err != nil || res.Value == nil || len(res.Value.Err) == 0 {
+		return false, "", errors.New("invalid simulation response")
 	}
-	logsStr := strings.Join(res.Value.Logs, " | ")
-	if res.Value.Err != nil {
-		errB, _ := json.Marshal(res.Value.Err)
-		return false, truncate(logsStr, 200), fmt.Errorf("sim err: %s", string(errB))
+	if !bytes.Equal(bytes.TrimSpace(res.Value.Err), []byte("null")) {
+		return false, "", errors.New("transaction simulation failed")
 	}
-	return true, truncate(logsStr, 200), nil
+	return true, truncate(strings.Join(res.Value.Logs, " | "), 200), nil
 }
 
-// SendTransaction broadcasts a signed base64 transaction to Solana RPC (Stage 3 live).
-func (w *WalletClient) SendTransaction(signedTxB64 string) (string, error) {
-	params := []any{
-		signedTxB64,
-		map[string]any{
-			"encoding":            "base64",
-			"skipPreflight":       false,
-			"preflightCommitment": "confirmed",
-			"maxRetries":          3,
-		},
-	}
-	raw, err := w.rpcCall("sendTransaction", params)
-	if err != nil {
-		return "", err
-	}
-	var sig string
-	if err := json.Unmarshal(raw, &sig); err != nil || sig == "" {
-		return "", errors.New("empty signature from sendTransaction")
-	}
-	return sig, nil
+// SendTransaction is intentionally disabled, even for already signed transactions.
+func (w *WalletClient) SendTransaction(_ string) (string, error) {
+	return "", errors.New("live transaction broadcast disabled pending safety audit")
 }
 
 // GetBalanceSOL queries native SOL balance via Solana RPC.
@@ -339,38 +322,51 @@ func (w *WalletClient) GetTokenBalanceRaw(ownerPubkey, mint string) (uint64, err
 	}
 	var total uint64
 	for _, acc := range res.Value {
-		if n, err := strconv.ParseUint(acc.Account.Data.Parsed.Info.TokenAmount.Amount, 10, 64); err == nil {
-			total += n
+		n, err := strconv.ParseUint(acc.Account.Data.Parsed.Info.TokenAmount.Amount, 10, 64)
+		if err != nil || n > math.MaxUint64-total {
+			return 0, errors.New("invalid token balance")
 		}
+		total += n
 	}
 	return total, nil
 }
 
 func (w *WalletClient) rpcCall(method string, params any) (json.RawMessage, error) {
-	reqBody, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  method,
-		"params":  params,
-	})
+	if strings.EqualFold(method, "sendTransaction") {
+		return nil, errors.New("live transaction broadcast disabled pending safety audit")
+	}
+	reqBody, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if err != nil {
+		return nil, errors.New("invalid RPC request")
+	}
 	resp, err := w.httpClient.Post(w.cfg.SolanaRPCURL, "application/json", bytes.NewReader(reqBody))
+	if err != nil {
+		return nil, errors.New("RPC request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("RPC HTTP %d", resp.StatusCode)
+	}
+	body, err := readLimitedResponse(resp.Body)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
 	var envelope struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
+		JSONRPC string          `json:"jsonrpc"`
+		ID      *int            `json:"id"`
+		Result  json.RawMessage `json:"result"`
+		Error   *struct {
+			Code int `json:"code"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, fmt.Errorf("rpc decode error: %v", err)
+	if err := json.Unmarshal(body, &envelope); err != nil || envelope.JSONRPC != "2.0" || envelope.ID == nil || *envelope.ID != 1 {
+		return nil, errors.New("invalid RPC response")
 	}
 	if envelope.Error != nil {
-		return nil, fmt.Errorf("rpc error %d: %s", envelope.Error.Code, envelope.Error.Message)
+		return nil, fmt.Errorf("RPC error %d", envelope.Error.Code)
+	}
+	if len(envelope.Result) == 0 || bytes.Equal(bytes.TrimSpace(envelope.Result), []byte("null")) {
+		return nil, errors.New("missing RPC result")
 	}
 	return envelope.Result, nil
 }
@@ -384,7 +380,7 @@ func (w *WalletClient) fetchSolPriceUSD() float64 {
 				PriceUSD string `json:"priceUsd"`
 			} `json:"pairs"`
 		}
-		if json.NewDecoder(resp.Body).Decode(&p) == nil && len(p.Pairs) > 0 {
+		if resp.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(resp.Body, maxWalletResponseBytes)).Decode(&p) == nil && len(p.Pairs) > 0 {
 			if f, err := strconv.ParseFloat(p.Pairs[0].PriceUSD, 64); err == nil && f > 10 {
 				return f
 			}
@@ -393,35 +389,9 @@ func (w *WalletClient) fetchSolPriceUSD() float64 {
 	return 150.0
 }
 
-// signSolanaTx signs a base64-encoded Solana legacy or versioned transaction in slot 0 using Ed25519.
-func (w *WalletClient) signSolanaTx(txB64 string) (string, error) {
-	if !w.HasSigner() {
-		return "", errors.New("no Ed25519 private key loaded")
-	}
-	raw, err := base64.StdEncoding.DecodeString(txB64)
-	if err != nil {
-		return "", err
-	}
-	sigCount, offset := readCompactU16(raw)
-	if sigCount < 1 || len(raw) < offset+sigCount*64+1 {
-		return "", errors.New("malformed Solana transaction")
-	}
-	msgBytes := raw[offset+sigCount*64:]
-	sig := ed25519.Sign(w.privKey, msgBytes)
-	copy(raw[offset:offset+64], sig)
-	return base64.StdEncoding.EncodeToString(raw), nil
-}
-
-func readCompactU16(b []byte) (int, int) {
-	var val, shift int
-	for i := 0; i < len(b) && i < 3; i++ {
-		val |= int(b[i]&0x7f) << shift
-		if b[i]&0x80 == 0 {
-			return val, i + 1
-		}
-		shift += 7
-	}
-	return 0, 0
+// signSolanaTx is intentionally disabled until transaction verification is implemented.
+func (w *WalletClient) signSolanaTx(_ string) (string, error) {
+	return "", errors.New("transaction signing disabled pending safety audit")
 }
 
 // parseSolanaPrivateKey accepts Base58 64-byte keypair, JSON byte array "[1,2,...]", or path to keypair.json.
@@ -452,8 +422,11 @@ func parseSolanaPrivateKey(input string) (ed25519.PrivateKey, ed25519.PublicKey,
 		return priv, pub, base58Encode(pub), nil
 	}
 	if len(raw) == 64 {
-		priv := ed25519.PrivateKey(raw)
-		pub := ed25519.PublicKey(raw[32:])
+		priv := ed25519.NewKeyFromSeed(raw[:32])
+		if !bytes.Equal(priv, raw) {
+			return nil, nil, "", errors.New("inconsistent private key and public key")
+		}
+		pub := priv.Public().(ed25519.PublicKey)
 		return priv, pub, base58Encode(pub), nil
 	}
 	return nil, nil, "", fmt.Errorf("invalid keypair length: %d", len(raw))
