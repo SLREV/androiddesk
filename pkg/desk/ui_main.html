@@ -152,6 +152,7 @@
 </div>
 
 <script>
+  if (location.search) history.replaceState(null, "", location.pathname);
 (function(){
   "use strict";
   const $ = (s)=>document.querySelector(s);
@@ -170,7 +171,7 @@
     if(!st) return;
     const stopped = !!st.stopped;
     $("#liveBadge").className = "dot-live" + (stopped ? " paused" : "");
-    $("#liveTxt").textContent = stopped ? "Paused (STOP)" : "Live";
+    $("#liveTxt").textContent = stopped ? "Paused (STOP)" : "Aktif";
     $("#stopBtn").textContent = stopped ? "▶ Resume" : "⏸ Stop";
     const execLabel = st.live_armed ? `LIVE ON-CHAIN (cap $${Number(st.max_live_trade_usd||5).toFixed(0)})` : (st.paper ? "paper" : "live-locked");
     $("#modeTag").textContent = "· " + execLabel + " · " + (st.mode || "demo");

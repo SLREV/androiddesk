@@ -53,6 +53,7 @@ func (m *MobileController) Start(bind string, port int, mode string, dataDir str
 	if m.running {
 		return "", nil
 	}
+	if envPath == "" && dataDir != "" { envPath = dataDir + "/.env" }
 	cfg := LoadConfig(envPath)
 	if bind != "" {
 		cfg.Bind = bind

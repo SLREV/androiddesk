@@ -15,6 +15,8 @@ import (
 // Crew orchestrates the 6-agent trading desk.
 type Crew struct {
 	mu          sync.RWMutex
+	runMu       sync.Mutex
+    loopWG      sync.WaitGroup
 	cfg         *Config
 	wallet      *WalletClient
 	state       DeskState
@@ -98,7 +100,7 @@ func (c *Crew) TriggerStop(reason string) error {
 
 // Resume removes the STOP file and resumes trading.
 func (c *Crew) Resume() error {
-	_ = os.Remove(c.cfg.StopFilePath())
+	if err := os.Remove(c.cfg.StopFilePath()); err != nil && !os.IsNotExist(err) { return err }
 	c.mu.Lock()
 	c.state.Stopped = false
 	c.addLogLocked("Risk", "INFO", "Trading RESUMED (STOP file removed)")
@@ -134,9 +136,11 @@ func (c *Crew) StartLoop() {
 	c.stopCh = make(chan struct{})
 	stopCh := c.stopCh
 	interval := time.Duration(math.Max(2.0, c.cfg.IntervalSec) * float64(time.Second))
+	c.loopWG.Add(1)
 	c.mu.Unlock()
 
 	go func() {
+        defer c.loopWG.Done()
 		c.RunOnce()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -162,6 +166,7 @@ func (c *Crew) StopLoop() {
 	c.state.CrewRunning = false
 	close(c.stopCh)
 	c.mu.Unlock()
+    c.loopWG.Wait()
 	c.broadcastState()
 }
 
@@ -210,6 +215,8 @@ func (c *Crew) broadcastState() {
 
 // RunOnce executes one full 6-agent cycle: Scout -> Filter -> Analyst -> Executor -> Risk -> Logger.
 func (c *Crew) RunOnce() DeskState {
+ c.runMu.Lock()
+ defer c.runMu.Unlock()
 	c.mu.Lock()
 	c.state.CycleCount++
 	cycle := c.state.CycleCount
@@ -257,6 +264,14 @@ func (c *Crew) RunOnce() DeskState {
 		}
 	}
 
+    // AI advice is informational only and never changes scoring or execution.
+    if c.cfg.LLMEnabled && len(survivors) > 0 {
+        advice, err := c.llmAdvice(survivors[0])
+        c.mu.Lock()
+        if err != nil { c.addLogLocked("Analyst", "WARN", "AI advice unavailable; deterministic rules unchanged") } else { c.addLogLocked("Analyst", "INFO", "AI advisory: " + advice) }
+        c.mu.Unlock()
+    }
+
 	// 5. Executor (8% max equity, max 3 open positions, respects STOP)
 	if !stopped {
 		for _, tok := range approved {
@@ -287,6 +302,7 @@ func (c *Crew) runScout(mode string) []TokenCandidate {
 			return live
 		}
 	}
+	if mode == "live" { return nil }
 	return c.generateDemoCandidates()
 }
 
@@ -369,13 +385,9 @@ func (c *Crew) fetchPairDetails(mint string) (TokenCandidate, bool) {
 		LiquidityUSD:  p.Liquidity.USD,
 		VolumeH1USD:   p.Volume.H1,
 		ChangeH1Pct:   p.PriceChange.H1,
-		MintRevoked:   true,
-		FreezeRevoked: true,
-		LPSafe:        p.Liquidity.USD >= 40000,
-		Top10Pct:      18.0,
-		DevPct:        1.5,
-		BundledPct:    4.0,
-		DataComplete:  true,
+		// DexScreener does not supply authority, LP lock or holder data.
+        // Never manufacture safety evidence for the fail-closed filter.
+        DataComplete: false,
 	}, true
 }
 
@@ -481,6 +493,7 @@ func (c *Crew) runExecutor(t TokenCandidate) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+    if c.state.Stopped || c.isStopFilePresent() { return }
 	if len(c.state.OpenPositions) >= MaxOpenPositions {
 		return
 	}
@@ -490,6 +503,10 @@ func (c *Crew) runExecutor(t TokenCandidate) {
 		}
 	}
 
+	if c.cfg.ExecutionMode == "live" {
+        c.addLogLocked("Executor", "WARN", "Live execution disabled pending safety audit")
+        return
+    }
 	sizeUSD := round2(c.state.EquityUSD * MaxSizePct)
 	armed, _ := c.cfg.IsLiveExecutionArmed()
 	isLiveExec := c.cfg.ExecutionMode == "live" && armed && !strings.HasPrefix(t.Mint, "Demo")
@@ -509,9 +526,7 @@ func (c *Crew) runExecutor(t TokenCandidate) {
 		c.mu.Lock()
 		if res.Error != "" {
 			c.addLogLocked("Wallet", "WARN", fmt.Sprintf("%s BUY %s failed: %s", strings.ToUpper(res.Mode), t.Symbol, res.Error))
-			if isLiveExec {
-				return
-			}
+            return
 		} else if isLiveExec {
 			txSig = res.Signature
 			c.addLogLocked("Wallet", "INFO", fmt.Sprintf("LIVE BUY %s tx=%s", t.Symbol, txSig))
@@ -581,6 +596,11 @@ func (c *Crew) runRiskPass(mode string) {
 	nowUnix := time.Now().Unix()
 
 	for _, pos := range c.state.OpenPositions {
+        // Live positions require manual reconciliation while on-chain execution is disabled.
+        if !pos.Paper {
+            remaining = append(remaining, pos)
+            continue
+        }
 		// Update price (demo random walk or live DexScreener quote)
 		if mode == "demo" {
 			delta := (c.rng.Float64() - 0.46) * 0.14
@@ -613,6 +633,8 @@ func (c *Crew) runRiskPass(mode string) {
 				res := c.wallet.ExecuteSell(pos.Mint, 0.5, true)
 				if res.Error != "" {
 					c.addLogLocked("Wallet", "WARN", fmt.Sprintf("LIVE TAKE-HALF %s failed: %s", pos.Symbol, res.Error))
+                    remaining = append(remaining, pos)
+                    continue
 				} else {
 					c.addLogLocked("Wallet", "INFO", fmt.Sprintf("LIVE TAKE-HALF %s tx=%s", pos.Symbol, res.Signature))
 				}
@@ -642,6 +664,8 @@ func (c *Crew) runRiskPass(mode string) {
 				res := c.wallet.ExecuteSell(pos.Mint, 1.0, true)
 				if res.Error != "" {
 					c.addLogLocked("Wallet", "WARN", fmt.Sprintf("LIVE EXIT %s failed: %s", pos.Symbol, res.Error))
+                    remaining = append(remaining, pos)
+                    continue
 				} else {
 					c.addLogLocked("Wallet", "INFO", fmt.Sprintf("LIVE EXIT %s tx=%s", pos.Symbol, res.Signature))
 				}

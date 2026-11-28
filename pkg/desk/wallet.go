@@ -136,6 +136,7 @@ func (w *WalletClient) ExecuteSell(tokenMint string, frac float64, live bool) Sw
 }
 
 func (w *WalletClient) swapTokens(inputMint, outputMint, amountRaw string, live bool) SwapResult {
+	if live { return SwapResult{Mode: "live", Error: "live execution disabled pending safety audit"} }
 	res := SwapResult{Mode: "dryrun"}
 	if live {
 		res.Mode = "live"
