@@ -28,6 +28,7 @@ type TokenCandidate struct {
 	DevPct        float64 `json:"dev_pct"`
 	BundledPct    float64 `json:"bundled_pct"`
 	DataComplete  bool    `json:"data_complete"`
+	SafetyErr     string  `json:"safety_err,omitempty"`
 	Score         int     `json:"score"`
 	AnalystNote   string  `json:"analyst_note,omitempty"`
 }
@@ -243,6 +244,10 @@ type SettingsUpdate struct {
 	TxConfirmTimeoutSec   *int     `json:"tx_confirm_timeout_sec,omitempty"`
 	MaxPriceImpactPct     *float64 `json:"max_price_impact_pct,omitempty"`
 	RugCheckBaseURL       *string  `json:"rugcheck_base_url,omitempty"`
+	MinLiquidityUSD       *float64 `json:"min_liquidity_usd,omitempty"`
+	MaxTop10Pct           *float64 `json:"max_top10_pct,omitempty"`
+	MinLPLockedPct        *float64 `json:"min_lp_locked_pct,omitempty"`
+	MaxChange1hPct        *float64 `json:"max_change_1h_pct,omitempty"`
 	IntervalSec           *float64 `json:"interval_sec,omitempty"`
 	LLMEnabled            *bool    `json:"llm_enabled,omitempty"`
 	LLMGate               string   `json:"llm_gate,omitempty"`
