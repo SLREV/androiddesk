@@ -21,24 +21,34 @@ type TokenCandidate struct {
 	AnalystNote   string  `json:"analyst_note,omitempty"`
 }
 
+// LLMAssessment holds a structured AI verdict from an OpenAI-compatible or Vercel AI Gateway model.
+type LLMAssessment struct {
+	Verdict    string `json:"verdict"`     // "BUY", "CAUTION", or "AVOID"
+	Confidence int    `json:"confidence"`  // 0..100
+	ScoreDelta int    `json:"score_delta"` // clamped to [-15, +5]
+	Summary    string `json:"summary"`
+}
+
 // Position represents an open trading position.
 type Position struct {
-	ID            string  `json:"id"`
-	Mint          string  `json:"mint"`
-	Symbol        string  `json:"symbol"`
-	EntryPrice    float64 `json:"entry_price"`
-	CurrentPrice  float64 `json:"current_price"`
-	PeakPrice     float64 `json:"peak_price"`
-	SizeUSD       float64 `json:"size_usd"`
-	RemainingFrac float64 `json:"remaining_frac"`
-	TookHalf      bool    `json:"took_half"`
-	PnLPct        float64 `json:"pnl_pct"`
-	PnLUSD        float64 `json:"pnl_usd"`
-	StopFloorPct  float64 `json:"stop_floor_pct"`
-	OpenedAt      string  `json:"opened_at"`
-	OpenedUnix    int64   `json:"opened_unix"`
-	Paper         bool    `json:"paper"`
-	TxSig         string  `json:"tx_sig,omitempty"`
+	ID             string  `json:"id"`
+	Mint           string  `json:"mint"`
+	Symbol         string  `json:"symbol"`
+	Score          int     `json:"score,omitempty"`
+	EntryPrice     float64 `json:"entry_price"`
+	CurrentPrice   float64 `json:"current_price"`
+	PeakPrice      float64 `json:"peak_price"`
+	SizeUSD        float64 `json:"size_usd"`
+	RemainingFrac  float64 `json:"remaining_frac"`
+	TookHalf       bool    `json:"took_half"`
+	PnLPct         float64 `json:"pnl_pct"`
+	PnLUSD         float64 `json:"pnl_usd"`
+	StopFloorPct   float64 `json:"stop_floor_pct"`
+	OpenedAt       string  `json:"opened_at"`
+	OpenedUnix     int64   `json:"opened_unix"`
+	Paper          bool    `json:"paper"`
+	TxSig          string  `json:"tx_sig,omitempty"`
+	TokenRawAmount uint64  `json:"token_raw_amount,omitempty"`
 }
 
 // ClosedTrade records a completed trade.
@@ -54,6 +64,7 @@ type ClosedTrade struct {
 	Reason     string  `json:"reason"`
 	ClosedAt   string  `json:"closed_at"`
 	Paper      bool    `json:"paper"`
+	TxSig      string  `json:"tx_sig,omitempty"`
 }
 
 // LogEntry is a structured event emitted by any of the 6 agents.
@@ -66,21 +77,91 @@ type LogEntry struct {
 
 // DeskState is the full snapshot served to the dashboard and saved to state.json.
 type DeskState struct {
-	Mode            string        `json:"mode"`
-	Paper           bool          `json:"paper"`
-	LiveArmed       bool          `json:"live_armed"`
-	LiveStatus      string        `json:"live_status"`
-	Stopped         bool          `json:"stopped"`
-	CrewRunning     bool          `json:"crew_running"`
-	CycleCount      int           `json:"cycle_count"`
-	EquityUSD       float64       `json:"equity_usd"`
-	EquityStartUSD  float64       `json:"equity_start_usd"`
-	RealizedPnLUSD  float64       `json:"realized_pnl_usd"`
-	UnrealizedPnL   float64       `json:"unrealized_pnl_usd"`
-	DayPnLPct       float64       `json:"day_pnl_pct"`
-	OpenPositions   []Position    `json:"open_positions"`
-	ClosedTrades    []ClosedTrade `json:"closed_trades"`
-	RecentLogs      []LogEntry    `json:"recent_logs"`
-	EnvFilesLoaded  []string      `json:"env_files_loaded"`
-	UpdatedAt       string        `json:"updated_at"`
+	Mode              string         `json:"mode"`
+	Paper             bool           `json:"paper"`
+	LiveArmed         bool           `json:"live_armed"`
+	LiveStatus        string         `json:"live_status"`
+	Stopped           bool           `json:"stopped"`
+	CrewRunning       bool           `json:"crew_running"`
+	CycleCount        int            `json:"cycle_count"`
+	ScannedTotal      int            `json:"scanned_total"`
+	TradedTotal       int            `json:"traded_total"`
+	KilledTotal       int            `json:"killed_total"`
+	KilledByRule      map[string]int `json:"killed_by_rule,omitempty"`
+	EquityUSD         float64        `json:"equity_usd"`
+	EquityStartUSD    float64        `json:"equity_start_usd"`
+	DayStartDate      string         `json:"day_start_date,omitempty"`
+	DayStartEquityUSD float64        `json:"day_start_equity_usd,omitempty"`
+	RealizedPnLUSD    float64        `json:"realized_pnl_usd"`
+	UnrealizedPnL     float64        `json:"unrealized_pnl_usd"`
+	DayPnLPct         float64        `json:"day_pnl_pct"`
+	OpenPositions     []Position     `json:"open_positions"`
+	ClosedTrades      []ClosedTrade  `json:"closed_trades"`
+	RecentLogs        []LogEntry     `json:"recent_logs"`
+	EnvFilesLoaded    []string       `json:"env_files_loaded"`
+	UpdatedAt         string         `json:"updated_at"`
+}
+
+// SettingsSnapshot is the secret-masked configuration view returned by GET /api/settings.
+// Raw secret values (API keys and Solana private key) are never serialized here.
+type SettingsSnapshot struct {
+	Mode                string   `json:"mode"`
+	ExecutionMode       string   `json:"execution_mode"`
+	LiveConfirm         string   `json:"live_confirm"`
+	HasLiveConfirm      bool     `json:"has_live_confirm"`
+	MaxLiveTradeUSD     float64  `json:"max_live_trade_usd"`
+	MinSolForGas        float64  `json:"min_sol_for_gas"`
+	TxConfirmTimeoutSec int      `json:"tx_confirm_timeout_sec"`
+	MaxPriceImpactPct   float64  `json:"max_price_impact_pct"`
+	RugCheckBaseURL     string   `json:"rugcheck_base_url"`
+	IntervalSec         float64  `json:"interval_sec"`
+	LLMEnabled          bool     `json:"llm_enabled"`
+	LLMGate             string   `json:"llm_gate"`
+	LLMProvider         string   `json:"llm_provider"`
+	LLMBaseURL          string   `json:"llm_base_url"`
+	LLMModel            string   `json:"llm_model"`
+	LLMCooldownSec      float64  `json:"llm_cooldown_sec"`
+	HasLLMAPIKey        bool     `json:"has_llm_api_key"`
+	HasAIGatewayKey     bool     `json:"has_ai_gateway_key"`
+	HasXAIAPIKey        bool     `json:"has_xai_api_key"`
+	SolanaRPCURL        string   `json:"solana_rpc_url"`
+	SolanaPublicKey     string   `json:"solana_public_key"`
+	HasSolanaPrivateKey bool     `json:"has_solana_private_key"`
+	SlippageBps         int      `json:"slippage_bps"`
+	PriorityFeeLamports int      `json:"priority_fee_lamports"`
+	LiveArmed           bool     `json:"live_armed"`
+	LiveStatus          string   `json:"live_status"`
+	EnvWritable         bool     `json:"env_writable"`
+	EnvFilesLoaded      []string `json:"env_files_loaded"`
+}
+
+// SettingsUpdate is the payload accepted by POST /api/settings.
+// Empty secret fields leave existing keys untouched unless the matching Clear* flag is true.
+type SettingsUpdate struct {
+	Mode                  string   `json:"mode"`
+	ExecutionMode         string   `json:"execution_mode"`
+	LiveConfirm           *string  `json:"live_confirm,omitempty"`
+	MaxLiveTradeUSD       *float64 `json:"max_live_trade_usd,omitempty"`
+	MinSolForGas          *float64 `json:"min_sol_for_gas,omitempty"`
+	TxConfirmTimeoutSec   *int     `json:"tx_confirm_timeout_sec,omitempty"`
+	MaxPriceImpactPct     *float64 `json:"max_price_impact_pct,omitempty"`
+	RugCheckBaseURL       *string  `json:"rugcheck_base_url,omitempty"`
+	IntervalSec           *float64 `json:"interval_sec,omitempty"`
+	LLMEnabled            *bool    `json:"llm_enabled,omitempty"`
+	LLMGate               string   `json:"llm_gate,omitempty"`
+	LLMProvider           string   `json:"llm_provider"`
+	LLMBaseURL            string   `json:"llm_base_url"`
+	LLMModel              string   `json:"llm_model"`
+	LLMCooldownSec        *float64 `json:"llm_cooldown_sec,omitempty"`
+	LLMAPIKey             string   `json:"llm_api_key,omitempty"`
+	ClearLLMAPIKey        bool     `json:"clear_llm_api_key,omitempty"`
+	AIGatewayAPIKey       string   `json:"ai_gateway_api_key,omitempty"`
+	ClearAIGatewayKey     bool     `json:"clear_ai_gateway_key,omitempty"`
+	ClearXAIAPIKey        bool     `json:"clear_xai_api_key,omitempty"`
+	SolanaRPCURL          *string  `json:"solana_rpc_url,omitempty"`
+	SolanaPublicKey       *string  `json:"solana_public_key,omitempty"`
+	SolanaPrivateKey      string   `json:"solana_private_key,omitempty"`
+	ClearSolanaPrivateKey bool     `json:"clear_solana_private_key,omitempty"`
+	SlippageBps           *int     `json:"slippage_bps,omitempty"`
+	PriorityFeeLamports   *int     `json:"priority_fee_lamports,omitempty"`
 }

@@ -1,0 +1,458 @@
+package com.slrev.grokdesk
+
+import java.net.URI
+
+enum class SecretAction { KEEP, REPLACE, CLEAR }
+
+data class SecretChange(
+    val action: SecretAction = SecretAction.KEEP,
+    val value: String = ""
+)
+
+data class EnvConfig(
+    val mode: String = "demo",
+    val executionMode: String = "paper",
+    val liveConfirm: String = "",
+    val intervalSec: String = "30",
+    val llmEnabled: Boolean = false,
+    val llmProvider: String = "openai-compatible",
+    val llmGate: String = "advisory",
+    val llmBaseUrl: String = "https://api.x.ai/v1",
+    val llmModel: String = "grok-4.7",
+    val llmCooldownSec: String = "300",
+    val hasLlmApiKey: Boolean = false,
+    val hasAiGatewayKey: Boolean = false,
+    val hasXaiApiKey: Boolean = false,
+    val solanaRpcUrl: String = "",
+    val solanaPublicKey: String = "",
+    val hasSolanaPrivateKey: Boolean = false,
+    val maxLiveTradeUsd: String = "2",
+    val minSolForGas: String = "0.02",
+    val slippageBps: String = "150",
+    val priorityFeeLamports: String = "50000",
+    val txConfirmTimeoutSec: String = "45",
+    val maxPriceImpactPct: String = "5",
+    val rugCheckBaseUrl: String = "https://api.rugcheck.xyz"
+)
+
+data class EnvFormInput(
+    val mode: String,
+    val executionMode: String,
+    val intervalSec: String,
+    val llmEnabled: Boolean,
+    val llmProvider: String,
+    val llmBaseUrl: String,
+    val llmModel: String,
+    val llmCooldownSec: String,
+    val llmApiKey: SecretChange = SecretChange(),
+    val aiGatewayKey: SecretChange = SecretChange(),
+    val clearXaiApiKey: Boolean = false,
+    val solanaRpcUrl: String = "",
+    val solanaPublicKey: String = "",
+    val solanaPrivateKey: SecretChange = SecretChange(),
+    val slippageBps: String = "150",
+    val priorityFeeLamports: String = "50000",
+    val liveConfirm: String = "",
+    val llmGate: String = "advisory",
+    val maxLiveTradeUsd: String = "2",
+    val minSolForGas: String = "0.02",
+    val txConfirmTimeoutSec: String = "45",
+    val maxPriceImpactPct: String = "5",
+    val rugCheckBaseUrl: String = "https://api.rugcheck.xyz"
+)
+
+object EnvSettings {
+    const val MAX_ENV_BYTES = 65536
+    const val LIVE_CONFIRM_PHRASE = "I_UNDERSTAND_REAL_MONEY"
+    const val VERCEL_BASE_URL = "https://ai-gateway.vercel.sh/v1"
+    const val DEFAULT_VERCEL_MODEL = "openai/gpt-4o-mini"
+    const val DEFAULT_RUGCHECK_URL = "https://api.rugcheck.xyz"
+    private const val B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+    const val DEFAULT_ENV = """# Default aman: Paper trading. Untuk on-chain live, aktifkan via ikon Pengaturan.
+DESK_MODE=demo
+DESK_EXECUTION_MODE=paper
+DESK_INTERVAL_SEC=30
+DESK_GROK_COOLDOWN_SEC=300
+DESK_MAX_LIVE_TRADE_USD=2
+DESK_MIN_SOL_FOR_GAS=0.02
+DESK_TX_CONFIRM_TIMEOUT_SEC=45
+DESK_MAX_PRICE_IMPACT_PCT=5
+DESK_RUGCHECK_BASE_URL=https://api.rugcheck.xyz
+
+# API LLM (OpenAI-compatible / xAI / Vercel AI Gateway)
+DESK_LLM_ENABLED=false
+DESK_LLM_GATE=advisory
+DESK_LLM_BASE_URL=https://api.x.ai/v1
+DESK_LLM_MODEL=grok-4.7
+DESK_LLM_API_KEY=
+# Vercel preset: DESK_LLM_PROVIDER=vercel dan AI_GATEWAY_API_KEY=...
+# Solana burner wallet & RPC HTTPS:
+# SOLANA_RPC_URL=
+# SOLANA_PUBLIC_KEY=
+# SOLANA_PRIVATE_KEY=
+# DESK_LIVE_CONFIRM=
+"""
+
+    fun isValidEnvKey(key: String): Boolean {
+        if (key.isEmpty()) return false
+        for (i in key.indices) {
+            val c = key[i]
+            val ok = if (i == 0) {
+                (c in 'A'..'Z') || (c in 'a'..'z') || c == '_'
+            } else {
+                (c in 'A'..'Z') || (c in 'a'..'z') || (c in '0'..'9') || c == '_'
+            }
+            if (!ok) return false
+        }
+        return true
+    }
+
+    fun hasControlChars(value: String): Boolean =
+        value.any { it == '\r' || it == '\n' || it == '\u0000' }
+
+    fun parseValue(raw: String): String {
+        val value = raw.trim()
+        if (value.isEmpty()) return ""
+        if (value[0] == '"' || value[0] == '\'') {
+            val quote = value[0]
+            val end = value.indexOf(quote, startIndex = 1)
+            if (end >= 1) {
+                val inner = value.substring(1, end)
+                val rest = value.substring(end + 1).trim()
+                if (rest.isEmpty() || rest.startsWith("#")) {
+                    return inner
+                }
+            }
+        }
+        val commentIdx = value.indexOf(" #")
+        return if (commentIdx >= 0) value.substring(0, commentIdx).trim() else value
+    }
+
+    fun parseMap(text: String): Map<String, String> {
+        val result = linkedMapOf<String, String>()
+        for (rawLine in text.lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            val candidate = trimmed.removePrefix("export ").trimStart()
+            val eqIdx = candidate.indexOf('=')
+            if (eqIdx <= 0) continue
+            val key = candidate.substring(0, eqIdx).trim()
+            if (!isValidEnvKey(key)) continue
+            val value = parseValue(candidate.substring(eqIdx + 1))
+            if (!hasControlChars(value)) {
+                result[key] = value
+            }
+        }
+        return result
+    }
+
+    fun parse(text: String): EnvConfig {
+        val map = parseMap(text)
+        val mode = if (map["DESK_MODE"]?.trim()?.lowercase() == "live") "live" else "demo"
+        val execRaw = map["DESK_EXECUTION_MODE"]?.trim()?.lowercase() ?: "paper"
+        val executionMode = when (execRaw) {
+            "live" -> "live"
+            "dryrun" -> "dryrun"
+            else -> "paper"
+        }
+        val providerRaw = map["DESK_LLM_PROVIDER"]?.trim()?.lowercase() ?: "openai-compatible"
+        val llmProvider = if (providerRaw == "vercel") "vercel" else "openai-compatible"
+        val gateRaw = map["DESK_LLM_GATE"]?.trim()?.lowercase() ?: "advisory"
+        val llmGate = if (gateRaw == "veto") "veto" else "advisory"
+        val defaultModel = if (llmProvider == "vercel") DEFAULT_VERCEL_MODEL else (map["DESK_GROK_MODEL"]?.ifBlank { null } ?: "grok-4.7")
+        val rugUrl = map["DESK_RUGCHECK_BASE_URL"]?.ifBlank { null }
+            ?: map["DESK_RUGCHECK_URL"]?.ifBlank { null }
+            ?: DEFAULT_RUGCHECK_URL
+        return EnvConfig(
+            mode = mode,
+            executionMode = executionMode,
+            liveConfirm = map["DESK_LIVE_CONFIRM"]?.trim() ?: "",
+            intervalSec = map["DESK_INTERVAL_SEC"]?.ifBlank { null } ?: "30",
+            llmEnabled = map["DESK_LLM_ENABLED"]?.trim().equals("true", ignoreCase = true),
+            llmProvider = llmProvider,
+            llmGate = llmGate,
+            llmBaseUrl = map["DESK_LLM_BASE_URL"]?.ifBlank { null } ?: "https://api.x.ai/v1",
+            llmModel = map["DESK_LLM_MODEL"]?.ifBlank { null } ?: defaultModel,
+            llmCooldownSec = map["DESK_GROK_COOLDOWN_SEC"]?.ifBlank { null } ?: "300",
+            hasLlmApiKey = !map["DESK_LLM_API_KEY"].isNullOrBlank(),
+            hasAiGatewayKey = !map["AI_GATEWAY_API_KEY"].isNullOrBlank(),
+            hasXaiApiKey = !map["XAI_API_KEY"].isNullOrBlank(),
+            solanaRpcUrl = map["SOLANA_RPC_URL"]?.trim() ?: "",
+            solanaPublicKey = map["SOLANA_PUBLIC_KEY"]?.trim() ?: "",
+            hasSolanaPrivateKey = !map["SOLANA_PRIVATE_KEY"].isNullOrBlank(),
+            maxLiveTradeUsd = map["DESK_MAX_LIVE_TRADE_USD"]?.ifBlank { null } ?: "2",
+            minSolForGas = map["DESK_MIN_SOL_FOR_GAS"]?.ifBlank { null } ?: "0.02",
+            slippageBps = map["DESK_SLIPPAGE_BPS"]?.ifBlank { null } ?: "150",
+            priorityFeeLamports = map["DESK_PRIORITY_FEE_LAMPORTS"]?.ifBlank { null } ?: "50000",
+            txConfirmTimeoutSec = map["DESK_TX_CONFIRM_TIMEOUT_SEC"]?.ifBlank { null } ?: "45",
+            maxPriceImpactPct = map["DESK_MAX_PRICE_IMPACT_PCT"]?.ifBlank { null } ?: "5",
+            rugCheckBaseUrl = rugUrl
+        )
+    }
+
+    fun isValidHttpsUrl(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || hasControlChars(trimmed)) return false
+        return try {
+            val uri = URI(trimmed)
+            uri.scheme.equals("https", ignoreCase = true) &&
+                !uri.host.isNullOrBlank() &&
+                uri.userInfo == null &&
+                uri.rawQuery == null &&
+                uri.rawFragment == null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isValidHttpsRpcUrl(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || hasControlChars(trimmed)) return false
+        return try {
+            val uri = URI(trimmed)
+            uri.scheme.equals("https", ignoreCase = true) &&
+                !uri.host.isNullOrBlank() &&
+                uri.userInfo == null &&
+                uri.rawFragment == null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isValidSolanaAddress(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.length !in 32..44) return false
+        return trimmed.all { B58_ALPHABET.indexOf(it) >= 0 }
+    }
+
+    fun validate(input: EnvFormInput): String? {
+        val mode = input.mode.trim().lowercase()
+        if (mode != "demo" && mode != "live") return "Mode pasar harus demo atau live."
+
+        val execMode = input.executionMode.trim().lowercase()
+        if (execMode != "paper" && execMode != "dryrun" && execMode != "live") {
+            return "Mode eksekusi harus paper, dryrun, atau live."
+        }
+
+        val liveConfirm = input.liveConfirm.trim()
+        if (liveConfirm.isNotEmpty() && liveConfirm != LIVE_CONFIRM_PHRASE) {
+            return "DESK_LIVE_CONFIRM harus persis $LIVE_CONFIRM_PHRASE atau dikosongkan."
+        }
+
+        val interval = input.intervalSec.trim().toDoubleOrNull()
+        if (interval == null || !interval.isFinite() || interval < 2.0 || interval > 86400.0) {
+            return "Interval harus angka antara 2 dan 86400 detik."
+        }
+
+        val cooldown = input.llmCooldownSec.trim().toDoubleOrNull()
+        if (cooldown == null || !cooldown.isFinite() || cooldown < 0.0 || cooldown > 86400.0) {
+            return "Cooldown AI harus angka antara 0 dan 86400 detik."
+        }
+
+        val provider = input.llmProvider.trim().lowercase()
+        if (provider != "openai-compatible" && provider != "vercel") {
+            return "Provider AI tidak dikenali."
+        }
+
+        val gate = input.llmGate.trim().lowercase()
+        if (gate != "advisory" && gate != "veto") {
+            return "Mode Gate AI harus advisory atau veto."
+        }
+
+        if (provider == "openai-compatible") {
+            val baseUrl = input.llmBaseUrl.trim()
+            if (baseUrl.isNotEmpty() && !isValidHttpsUrl(baseUrl)) {
+                return "DESK_LLM_BASE_URL harus berupa URL HTTPS yang valid."
+            }
+        }
+
+        if (hasControlChars(input.llmModel.trim())) {
+            return "Nama model AI tidak valid."
+        }
+
+        val rpcUrl = input.solanaRpcUrl.trim()
+        if (rpcUrl.isNotEmpty() && !isValidHttpsRpcUrl(rpcUrl)) {
+            return "SOLANA_RPC_URL harus berupa URL HTTPS yang valid."
+        }
+
+        val pubKey = input.solanaPublicKey.trim()
+        if (pubKey.isNotEmpty() && !isValidSolanaAddress(pubKey)) {
+            return "SOLANA_PUBLIC_KEY bukan alamat Base58 Solana yang valid."
+        }
+
+        val maxTrade = input.maxLiveTradeUsd.trim().toDoubleOrNull()
+        if (maxTrade == null || !maxTrade.isFinite() || maxTrade <= 0.0 || maxTrade > 10000.0) {
+            return "Maks trade live (USD) harus antara 0.1 dan 10000."
+        }
+
+        val minGas = input.minSolForGas.trim().toDoubleOrNull()
+        if (minGas == null || !minGas.isFinite() || minGas < 0.005 || minGas > 10.0) {
+            return "Cadangan gas SOL harus antara 0.005 dan 10."
+        }
+
+        val slippage = input.slippageBps.trim().toIntOrNull()
+        if (slippage == null || slippage !in 1..5000) {
+            return "Slippage (BPS) harus antara 1 dan 5000."
+        }
+
+        val priorityFee = input.priorityFeeLamports.trim().toIntOrNull()
+        if (priorityFee == null || priorityFee !in 0..10_000_000) {
+            return "Priority fee harus antara 0 dan 10000000 lamports."
+        }
+
+        val confirmTimeout = input.txConfirmTimeoutSec.trim().toIntOrNull()
+        if (confirmTimeout == null || confirmTimeout !in 10..180) {
+            return "Timeout konfirmasi TX harus antara 10 dan 180 detik."
+        }
+
+        val maxImpact = input.maxPriceImpactPct.trim().toDoubleOrNull()
+        if (maxImpact == null || !maxImpact.isFinite() || maxImpact < 0.5 || maxImpact > 25.0) {
+            return "Maks price impact (%) harus antara 0.5 dan 25."
+        }
+
+        val rugUrl = input.rugCheckBaseUrl.trim()
+        if (rugUrl.isNotEmpty() && !isValidHttpsUrl(rugUrl)) {
+            return "DESK_RUGCHECK_BASE_URL harus berupa URL HTTPS yang valid."
+        }
+
+        val secretValues = listOf(input.llmApiKey.value, input.aiGatewayKey.value, input.solanaPrivateKey.value)
+        if (secretValues.any { hasControlChars(it) }) {
+            return "Nilai rahasia tidak boleh mengandung baris baru atau karakter kontrol."
+        }
+
+        return null
+    }
+
+    fun apply(existingText: String, input: EnvFormInput): String {
+        val updates = linkedMapOf<String, String>()
+        val removals = linkedSetOf<String>()
+
+        val provider = if (input.llmProvider.trim().lowercase() == "vercel") "vercel" else "openai-compatible"
+        val execMode = when (input.executionMode.trim().lowercase()) {
+            "live" -> "live"
+            "dryrun" -> "dryrun"
+            else -> "paper"
+        }
+        val llmGate = if (input.llmGate.trim().lowercase() == "veto") "veto" else "advisory"
+
+        updates["DESK_MODE"] = if (input.mode.trim().lowercase() == "live") "live" else "demo"
+        updates["DESK_EXECUTION_MODE"] = execMode
+        val lc = input.liveConfirm.trim()
+        if (lc.isNotEmpty()) updates["DESK_LIVE_CONFIRM"] = lc else removals.add("DESK_LIVE_CONFIRM")
+        updates["DESK_INTERVAL_SEC"] = input.intervalSec.trim()
+        updates["DESK_GROK_COOLDOWN_SEC"] = input.llmCooldownSec.trim()
+        updates["DESK_LLM_ENABLED"] = if (input.llmEnabled) "true" else "false"
+        updates["DESK_LLM_PROVIDER"] = provider
+        updates["DESK_LLM_GATE"] = llmGate
+
+        if (provider == "openai-compatible" && input.llmBaseUrl.trim().isNotEmpty()) {
+            updates["DESK_LLM_BASE_URL"] = input.llmBaseUrl.trim()
+        }
+        val model = input.llmModel.trim()
+        if (model.isNotEmpty()) {
+            updates["DESK_LLM_MODEL"] = model
+        }
+
+        applySecret("DESK_LLM_API_KEY", input.llmApiKey, updates, removals)
+        applySecret("AI_GATEWAY_API_KEY", input.aiGatewayKey, updates, removals)
+        if (input.clearXaiApiKey) {
+            removals.add("XAI_API_KEY")
+        }
+
+        val rpcUrl = input.solanaRpcUrl.trim()
+        if (rpcUrl.isNotEmpty()) updates["SOLANA_RPC_URL"] = rpcUrl else removals.add("SOLANA_RPC_URL")
+
+        val pubKey = input.solanaPublicKey.trim()
+        if (pubKey.isNotEmpty()) updates["SOLANA_PUBLIC_KEY"] = pubKey else removals.add("SOLANA_PUBLIC_KEY")
+
+        applySecret("SOLANA_PRIVATE_KEY", input.solanaPrivateKey, updates, removals)
+
+        updates["DESK_MAX_LIVE_TRADE_USD"] = input.maxLiveTradeUsd.trim()
+        updates["DESK_MIN_SOL_FOR_GAS"] = input.minSolForGas.trim()
+        updates["DESK_SLIPPAGE_BPS"] = input.slippageBps.trim()
+        updates["DESK_PRIORITY_FEE_LAMPORTS"] = input.priorityFeeLamports.trim()
+        updates["DESK_TX_CONFIRM_TIMEOUT_SEC"] = input.txConfirmTimeoutSec.trim()
+        updates["DESK_MAX_PRICE_IMPACT_PCT"] = input.maxPriceImpactPct.trim()
+        val rugUrl = input.rugCheckBaseUrl.trim()
+        if (rugUrl.isNotEmpty()) updates["DESK_RUGCHECK_BASE_URL"] = rugUrl else removals.add("DESK_RUGCHECK_BASE_URL")
+
+        return updateRawText(existingText, updates, removals)
+    }
+
+    fun applyVercelPreset(existingText: String): String {
+        val map = parseMap(existingText)
+        val updates = linkedMapOf(
+            "DESK_LLM_PROVIDER" to "vercel",
+            "DESK_LLM_ENABLED" to "true",
+            "DESK_LLM_MODEL" to DEFAULT_VERCEL_MODEL
+        )
+        if (!map.containsKey("AI_GATEWAY_API_KEY")) {
+            updates["AI_GATEWAY_API_KEY"] = ""
+        }
+        return updateRawText(existingText, updates, emptySet())
+    }
+
+    fun updateRawText(existingText: String, updates: Map<String, String>, removals: Set<String>): String {
+        val normalized = existingText.replace("\r\n", "\n")
+        val sourceLines = normalized.split("\n").toMutableList()
+        while (sourceLines.isNotEmpty() && sourceLines.last().isEmpty()) {
+            sourceLines.removeAt(sourceLines.lastIndex)
+        }
+
+        val written = mutableSetOf<String>()
+        val out = mutableListOf<String>()
+
+        for (rawLine in sourceLines) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+                val candidate = trimmed.removePrefix("export ").trimStart()
+                val eqIdx = candidate.indexOf('=')
+                if (eqIdx > 0) {
+                    val key = candidate.substring(0, eqIdx).trim()
+                    if (key in removals) {
+                        continue
+                    }
+                    if (key in updates) {
+                        if (written.add(key)) {
+                            out.add(formatEnvLine(key, updates.getValue(key)))
+                        }
+                        continue
+                    }
+                }
+            }
+            out.add(rawLine)
+        }
+
+        for ((key, value) in updates) {
+            if (key !in removals && written.add(key)) {
+                out.add(formatEnvLine(key, value))
+            }
+        }
+
+        return if (out.isEmpty()) "" else out.joinToString("\n", postfix = "\n")
+    }
+
+    private fun applySecret(
+        key: String,
+        change: SecretChange,
+        updates: MutableMap<String, String>,
+        removals: MutableSet<String>
+    ) {
+        when (change.action) {
+            SecretAction.CLEAR -> removals.add(key)
+            SecretAction.REPLACE -> {
+                val trimmed = change.value.trim()
+                if (trimmed.isNotEmpty()) {
+                    updates[key] = trimmed
+                }
+            }
+            SecretAction.KEEP -> Unit
+        }
+    }
+
+    private fun formatEnvLine(key: String, value: String): String {
+        val needsQuotes = value.contains(" #") || value.startsWith(" ") || value.endsWith(" ")
+        return if (needsQuotes && !value.contains('"')) "$key=\"$value\"" else "$key=$value"
+    }
+}

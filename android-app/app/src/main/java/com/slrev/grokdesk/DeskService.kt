@@ -7,12 +7,14 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import desk.Desk
 import java.io.File
 import java.util.concurrent.Executors
@@ -44,57 +46,83 @@ class DeskService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = binder
 
+    private fun promoteForeground(text: String) {
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else {
+            0
+        }
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(text), type)
+        foreground = true
+    }
+
+    private fun demoteForeground() {
+        if (foreground) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            foreground = false
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP) {
             preferences(this).edit().putBoolean(KEY_ENABLED, false).apply()
             val revision = ++generation
+            savedUrl = null
             publish(Status("Menghentikan layanan…"))
             lifecycle.execute {
                 try { Desk.stopDesk() } catch (_: Exception) { }
-                savedUrl = null
                 main.post {
                     if (revision == generation) {
+                        savedUrl = null
                         publish(Status("Layanan berhenti"))
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        foreground = false
+                        demoteForeground()
                         stopSelfResult(startId)
                     }
                 }
             }
             return START_NOT_STICKY
         }
+
+        val enabledPref = preferences(this).getBoolean(KEY_ENABLED, false)
         // A null intent is Android's sticky restart, not a new user request.
-        if (action != ACTION_START && action != ACTION_RELOAD &&
-            !(intent == null && preferences(this).getBoolean(KEY_ENABLED, false))) {
+        if (action != ACTION_START && action != ACTION_RELOAD && !(intent == null && enabledPref)) {
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        if (action == ACTION_RELOAD && !preferences(this).getBoolean(KEY_ENABLED, false)) {
+        if (action == ACTION_RELOAD && !enabledPref) {
+            // ACTION_RELOAD may have been sent via startForegroundService before a concurrent STOP.
+            // Satisfy Android's startForeground contract before stopping to prevent RemoteServiceException.
+            promoteForeground("Layanan berhenti")
+            demoteForeground()
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
+
         preferences(this).edit().putBoolean(KEY_ENABLED, true).apply()
         val revision = ++generation
         // Must promote immediately, before potentially slow network or Go initialization.
-        startForeground(NOTIFICATION_ID, notification("Memulai desk…"))
-        foreground = true
+        promoteForeground("Memulai desk…")
         publish(Status("Memulai layanan…", enabled = true))
+        val dataDirPath = File(filesDir, "data").apply { mkdirs() }.absolutePath
+        val envFilePath = File(filesDir, ".env").absolutePath
+
         lifecycle.execute {
             try {
                 // An explicit reload replaces the old configuration; duplicate STARTs reuse it.
                 if (action == ACTION_RELOAD) Desk.stopDesk()
-                val dataDir = File(filesDir, "data").apply { mkdirs() }
-                val url = Desk.startDesk("127.0.0.1", 8789, "", dataDir.absolutePath, File(filesDir, ".env").absolutePath)
-                if (url.isNotEmpty()) savedUrl = url
+                val url = Desk.startDesk("127.0.0.1", 0, "", dataDirPath, envFilePath)
                 main.post {
                     if (revision == generation) {
                         // A duplicate START returns an empty URL when the controller is already running.
                         val readyUrl = url.takeIf { it.isNotEmpty() } ?: savedUrl
-                        if (readyUrl.isNullOrEmpty()) fail(revision, startId) else {
+                        if (readyUrl.isNullOrEmpty()) {
+                            fail(revision, startId)
+                        } else {
                             savedUrl = readyUrl
                             publish(Status("Layanan berjalan", readyUrl, true))
-                            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification("Desk berjalan di latar belakang"))
+                            getSystemService(NotificationManager::class.java)
+                                .notify(NOTIFICATION_ID, notification("Desk berjalan di latar belakang"))
                         }
                     }
                 }
@@ -105,21 +133,45 @@ class DeskService : Service() {
         return START_STICKY
     }
 
+    override fun onTimeout(startId: Int) {
+        val revision = ++generation
+        savedUrl = null
+        publish(Status("Layanan dihentikan oleh batas waktu Android"))
+        demoteForeground()
+        lifecycle.execute {
+            try { Desk.stopDesk() } catch (_: Exception) { }
+            main.post {
+                if (revision == generation) {
+                    stopSelfResult(startId)
+                }
+            }
+        }
+    }
+
     private fun fail(revision: Int, startId: Int) {
         if (revision != generation) return
         savedUrl = null
         preferences(this).edit().putBoolean(KEY_ENABLED, false).apply()
         publish(Status("Gagal memulai desk. Periksa pengaturan lalu coba lagi."))
-        if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
-        foreground = false
+        demoteForeground()
         stopSelfResult(startId)
     }
 
     private fun publish(status: Status) { current = status; observers.toList().forEach { it(status) } }
 
     private fun notification(text: String): Notification {
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val stop = PendingIntent.getService(this, 1, Intent(this, DeskService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stop = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, DeskService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("Grok Bot Desk")
@@ -133,9 +185,10 @@ class DeskService : Service() {
 
     override fun onDestroy() {
         ++generation
+        savedUrl = null
         observers.clear()
         // Normally the user stop already shut it down. Covers unexpected service destruction.
-        lifecycle.execute { try { Desk.stopDesk() } catch (_: Exception) { }; savedUrl = null }
+        lifecycle.execute { try { Desk.stopDesk() } catch (_: Exception) { } }
         super.onDestroy()
     }
 
@@ -148,7 +201,8 @@ class DeskService : Service() {
         private const val NOTIFICATION_ID = 8789
         // Process-wide queue also serializes shutdown when Android recreates the service.
         private val lifecycle = Executors.newSingleThreadExecutor()
-        @Volatile private var savedUrl: String? = null
+        // Confined to the main thread.
+        private var savedUrl: String? = null
         fun preferences(context: Context) = context.getSharedPreferences("desk_service", Context.MODE_PRIVATE)
     }
 }

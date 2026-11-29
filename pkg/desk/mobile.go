@@ -2,6 +2,7 @@ package desk
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"sync"
 )
 
@@ -53,12 +54,14 @@ func (m *MobileController) Start(bind string, port int, mode string, dataDir str
 	if m.running {
 		return "", nil
 	}
-	if envPath == "" && dataDir != "" { envPath = dataDir + "/.env" }
+	if envPath == "" && dataDir != "" {
+		envPath = filepath.Join(dataDir, ".env")
+	}
 	cfg := LoadConfig(envPath)
 	if bind != "" {
 		cfg.Bind = bind
 	}
-	if port > 0 {
+	if port > 0 && port <= 65535 {
 		cfg.Port = port
 	}
 	if mode == "live" || mode == "demo" {
@@ -67,13 +70,16 @@ func (m *MobileController) Start(bind string, port int, mode string, dataDir str
 	if dataDir != "" {
 		cfg.DataDir = dataDir
 	}
-	m.crew = NewCrew(cfg)
-	m.server = NewServer(cfg, m.crew)
-	url, err := m.server.Start()
+	crew := NewCrew(cfg)
+	server := NewServer(cfg, crew)
+	url, err := server.Start()
 	if err != nil {
+		crew.StopLoop()
 		return "", err
 	}
-	m.crew.StartLoop()
+	crew.StartLoop()
+	m.crew = crew
+	m.server = server
 	m.running = true
 	return url, nil
 }
@@ -86,6 +92,8 @@ func (m *MobileController) Stop() error {
 	}
 	m.crew.StopLoop()
 	err := m.server.Stop()
+	m.crew = nil
+	m.server = nil
 	m.running = false
 	return err
 }

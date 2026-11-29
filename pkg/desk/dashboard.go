@@ -7,10 +7,14 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,14 +29,25 @@ var uiLoginHTML string
 //go:embed icons/*.png
 var iconsFS embed.FS
 
+const (
+	maxPostBodyBytes   = 64 * 1024
+	authRateMaxFails   = 10
+	authRateWindow     = time.Minute
+	dashboardCSPHeader = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+)
+
 // Server hosts the 6-Agent Trading Desk web dashboard and SSE API.
 type Server struct {
-	cfg      *Config
-	crew     *Crew
-	token    string
-	httpSrv  *http.Server
-	mu       sync.Mutex
-	listener net.Listener
+	cfg          *Config
+	crew         *Crew
+	token        string
+	httpSrv      *http.Server
+	mu           sync.Mutex
+	listener     net.Listener
+	done         chan struct{}
+	doneOnce     sync.Once
+	authMu       sync.Mutex
+	authFailures []time.Time
 }
 
 // NewServer creates a dashboard Server with a persistent auth token.
@@ -42,6 +57,7 @@ func NewServer(cfg *Config, crew *Crew) *Server {
 		cfg:   cfg,
 		crew:  crew,
 		token: tok,
+		done:  make(chan struct{}),
 	}
 }
 
@@ -54,12 +70,31 @@ func loadOrCreateToken(path string) string {
 	buf := make([]byte, 24)
 	_, _ = rand.Read(buf)
 	tok := base64.RawURLEncoding.EncodeToString(buf)
-	_ = os.WriteFile(path, []byte(tok+"\n"), 0o600)
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(tok+"\n"), 0o600); err == nil {
+		_ = os.Rename(tmp, path)
+	}
 	return tok
 }
 
 // Token returns the dashboard authentication token.
 func (s *Server) Token() string { return s.token }
+
+func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", dashboardCSPHeader)
+		if !strings.HasPrefix(r.URL.Path, "/icons/") && r.URL.Path != "/icon.png" && r.URL.Path != "/favicon.ico" &&
+			r.URL.Path != "/api/events" && r.URL.Path != "/api/stream" {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 // Start binds and serves the dashboard HTTP server in the background.
 func (s *Server) Start() (string, error) {
@@ -76,6 +111,9 @@ func (s *Server) Start() (string, error) {
 	mux.HandleFunc("/api/pass", s.handlePass)
 	mux.HandleFunc("/api/control", s.handleControl)
 	mux.HandleFunc("/api/reset", s.handleReset)
+	mux.HandleFunc("/api/settings", s.handleSettings)
+	mux.HandleFunc("/api/llm/test", s.handleLLMTest)
+	mux.HandleFunc("/api/wallet", s.handleWallet)
 
 	var ln net.Listener
 	var err error
@@ -99,7 +137,7 @@ func (s *Server) Start() (string, error) {
 	s.mu.Lock()
 	s.listener = ln
 	s.httpSrv = &http.Server{
-		Handler:           mux,
+		Handler:           s.withSecurityHeaders(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	s.mu.Unlock()
@@ -115,8 +153,13 @@ func (s *Server) Start() (string, error) {
 	return fmt.Sprintf("http://%s:%d/?token=%s", host, s.cfg.Port, s.token), nil
 }
 
-// Stop gracefully shuts down the HTTP server.
+// Stop gracefully shuts down the HTTP server and immediately ends active SSE streams.
 func (s *Server) Stop() error {
+	s.doneOnce.Do(func() {
+		if s.done != nil {
+			close(s.done)
+		}
+	})
 	s.mu.Lock()
 	srv := s.httpSrv
 	s.mu.Unlock()
@@ -126,8 +169,6 @@ func (s *Server) Stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
-		// SSE connections can outlive graceful shutdown. Close them so the
-		// mobile controller can reliably reload and bind a fresh server.
 		return srv.Close()
 	}
 	return nil
@@ -140,13 +181,7 @@ func tokenEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-func (s *Server) isAuthed(r *http.Request) bool {
-	if tokenEqual(r.URL.Query().Get("token"), s.token) {
-		return true
-	}
-	if c, err := r.Cookie("desk_token"); err == nil && tokenEqual(c.Value, s.token) {
-		return true
-	}
+func (s *Server) hasHeaderToken(r *http.Request) bool {
 	if h := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "); tokenEqual(h, s.token) {
 		return true
 	}
@@ -154,6 +189,58 @@ func (s *Server) isAuthed(r *http.Request) bool {
 		return true
 	}
 	return false
+}
+
+func (s *Server) isAuthed(r *http.Request) bool {
+	if tokenEqual(r.URL.Query().Get("token"), s.token) {
+		return true
+	}
+	if c, err := r.Cookie("desk_token"); err == nil && tokenEqual(c.Value, s.token) {
+		return true
+	}
+	return s.hasHeaderToken(r)
+}
+
+func (s *Server) isValidOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+func (s *Server) isValidCSRF(r *http.Request) bool {
+	if !s.isValidOrigin(r) {
+		return false
+	}
+	if r.Header.Get("X-Desk-CSRF") == "1" {
+		return true
+	}
+	return s.hasHeaderToken(r)
+}
+
+func (s *Server) isAuthRateLimited(now time.Time) bool {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	cutoff := now.Add(-authRateWindow)
+	kept := s.authFailures[:0]
+	for _, ts := range s.authFailures {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	s.authFailures = kept
+	return len(kept) >= authRateMaxFails
+}
+
+func (s *Server) recordAuthFailure(now time.Time) {
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	s.authFailures = append(s.authFailures, now)
 }
 
 func (s *Server) setSessionCookie(w http.ResponseWriter) {
@@ -192,10 +279,23 @@ func (s *Server) handleAuth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !s.isValidOrigin(r) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
+	now := time.Now()
+	if s.isAuthRateLimited(now) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "too many attempts, try again later"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxPostBodyBytes)
 	var req struct {
 		Token string `json:"token"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !tokenEqual(strings.TrimSpace(req.Token), s.token) {
+		s.recordAuthFailure(now)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid token"})
@@ -237,7 +337,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok":   true,
-		"mode": s.cfg.Mode,
+		"mode": s.crew.Mode(),
 		"time": nowISO(),
 	})
 }
@@ -266,7 +366,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 
 	if b, err := json.Marshal(s.buildUIState(s.crew.StateSnapshot())); err == nil {
-		fmt.Fprintf(w, "data: %s\n\n", b)
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+			return
+		}
 		flusher.Flush()
 	}
 
@@ -275,6 +377,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	for {
 		select {
+		case <-s.done:
+			return
 		case <-r.Context().Done():
 			return
 		case _, open := <-ch:
@@ -282,7 +386,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if b, err := json.Marshal(s.buildUIState(s.crew.StateSnapshot())); err == nil {
-				fmt.Fprintf(w, "data: %s\n\n", b)
+				if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+					return
+				}
 				flusher.Flush()
 			}
 		}
@@ -296,6 +402,10 @@ func (s *Server) handlePass(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.isAuthed(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.isValidCSRF(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	st := s.crew.RunOnce()
@@ -312,9 +422,15 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if !s.isValidCSRF(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxPostBodyBytes)
 	var req struct {
-		Action string `json:"action"`
-		Mode   string `json:"mode"`
+		Action     string `json:"action"`
+		Mode       string `json:"mode"`
+		PositionID string `json:"position_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -322,11 +438,26 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	}
 	switch req.Action {
 	case "stop":
-        if err := s.crew.TriggerStop("manual_dashboard_stop"); err != nil { http.Error(w, "stop failed", http.StatusInternalServerError); return }
+		if err := s.crew.TriggerStop("manual_dashboard_stop"); err != nil {
+			http.Error(w, "stop failed", http.StatusInternalServerError)
+			return
+		}
 	case "resume":
-        if err := s.crew.Resume(); err != nil { http.Error(w, "resume failed", http.StatusInternalServerError); return }
+		if err := s.crew.Resume(); err != nil {
+			http.Error(w, "resume failed", http.StatusInternalServerError)
+			return
+		}
 	case "mode", "set_mode":
 		s.crew.SetMode(req.Mode)
+	case "close_position":
+		if _, err := s.crew.ClosePosition(r.Context(), req.PositionID); err != nil {
+			if errors.Is(err, ErrPositionNotFound) {
+				writeJSONError(w, http.StatusNotFound, "posisi tidak ditemukan")
+				return
+			}
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
 	default:
 		http.Error(w, "unknown action", http.StatusBadRequest)
 		return
@@ -344,33 +475,368 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	s.crew.mu.Lock()
-    for _, pos := range s.crew.state.OpenPositions {
-        if !pos.Paper {
-            s.crew.mu.Unlock()
-            http.Error(w, "reset blocked: live positions require manual reconciliation", http.StatusConflict)
-            return
-        }
-    }
-	s.crew.state.EquityUSD = EquityStartUSD
-	s.crew.state.RealizedPnLUSD = 0
-	s.crew.state.UnrealizedPnL = 0
-	s.crew.state.DayPnLPct = 0
-	s.crew.state.CycleCount = 0
-	s.crew.state.OpenPositions = []Position{}
-	s.crew.state.ClosedTrades = []ClosedTrade{}
-	s.crew.state.RecentLogs = []LogEntry{}
-	s.crew.addLogLocked("Crew", "INFO", "State reset to $150.00")
-	s.crew.persistStateLocked()
-	s.crew.mu.Unlock()
-	s.crew.broadcastState()
-
+	if !s.isValidCSRF(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if err := s.crew.Reset(); err != nil {
+		if errors.Is(err, ErrLivePositionsPresent) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		http.Error(w, "reset failed", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.buildUIState(s.crew.StateSnapshot()))
 }
 
-// buildUIState maps DeskState to the exact JSON schema expected by desk/dashboard.py's HTML UI.
+func (s *Server) buildSettingsSnapshot() SettingsSnapshot {
+	cfg := s.crew.ConfigSnapshot()
+	armed, liveStatus := cfg.IsLiveExecutionArmed()
+	return SettingsSnapshot{
+		Mode:                cfg.Mode,
+		ExecutionMode:       cfg.ExecutionMode,
+		LiveConfirm:         cfg.LiveConfirm,
+		HasLiveConfirm:      cfg.LiveConfirm == LiveConfirmPhrase,
+		IntervalSec:         cfg.IntervalSec,
+		LLMEnabled:          cfg.LLMEnabled,
+		LLMProvider:         cfg.LLMProvider,
+		LLMGate:             cfg.LLMGate,
+		LLMBaseURL:          cfg.LLMBaseURL,
+		LLMModel:            cfg.LLMModel,
+		LLMCooldownSec:      cfg.GrokCooldownSec,
+		HasLLMAPIKey:        cfg.DirectLLMAPIKey != "",
+		HasAIGatewayKey:     cfg.AIGatewayAPIKey != "",
+		HasXAIAPIKey:        cfg.XAIAPIKey != "",
+		SolanaRPCURL:        cfg.SolanaRPCURL,
+		SolanaPublicKey:     cfg.SolanaPublicKey,
+		HasSolanaPrivateKey: cfg.SolanaPrivateKey != "",
+		MaxLiveTradeUSD:     cfg.MaxLiveTradeUSD,
+		MinSolForGas:        cfg.MinSolForGas,
+		SlippageBps:         cfg.SlippageBps,
+		PriorityFeeLamports: cfg.PriorityFeeLamports,
+		TxConfirmTimeoutSec: cfg.TxConfirmTimeoutSec,
+		MaxPriceImpactPct:   cfg.MaxPriceImpactPct,
+		RugCheckBaseURL:     cfg.RugCheckBaseURL,
+		LiveArmed:           armed,
+		LiveStatus:          liveStatus,
+		EnvWritable:         strings.TrimSpace(cfg.EnvPath) != "",
+		EnvFilesLoaded:      append([]string(nil), cfg.EnvFilesLoaded...),
+	}
+}
+
+func (s *Server) handleLLMTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isAuthed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.isValidCSRF(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	reply, provider, model, latencyMs, err := s.crew.TestLLMConnectionContext(r.Context())
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		status := http.StatusBadGateway
+		if strings.Contains(err.Error(), "invalid LLM configuration") {
+			status = http.StatusBadRequest
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":         false,
+			"error":      err.Error(),
+			"provider":   provider,
+			"model":      model,
+			"latency_ms": latencyMs,
+		})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":         true,
+		"reply":      reply,
+		"provider":   provider,
+		"model":      model,
+		"latency_ms": latencyMs,
+	})
+}
+
+func (s *Server) handleWallet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isAuthed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(s.crew.WalletStatus(r.Context()))
+}
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.isAuthed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(s.buildSettingsSnapshot())
+	case http.MethodPost:
+		if !s.isValidCSRF(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxPostBodyBytes)
+		var req SettingsUpdate
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "format JSON tidak valid")
+			return
+		}
+		cur := s.crew.ConfigSnapshot()
+		if strings.TrimSpace(cur.EnvPath) == "" {
+			writeJSONError(w, http.StatusBadRequest, "path file .env tidak tersedia")
+			return
+		}
+
+		updates := map[string]string{}
+		var removals []string
+
+		if req.Mode != "" {
+			mode := strings.ToLower(strings.TrimSpace(req.Mode))
+			if mode != "demo" && mode != "live" {
+				writeJSONError(w, http.StatusBadRequest, "DESK_MODE harus demo atau live")
+				return
+			}
+			updates["DESK_MODE"] = mode
+		}
+		if req.ExecutionMode != "" {
+			execMode := strings.ToLower(strings.TrimSpace(req.ExecutionMode))
+			if execMode != "paper" && execMode != "dryrun" && execMode != "live" {
+				writeJSONError(w, http.StatusBadRequest, "DESK_EXECUTION_MODE harus paper, dryrun, atau live")
+				return
+			}
+			updates["DESK_EXECUTION_MODE"] = execMode
+		}
+		if req.LiveConfirm != nil {
+			lc := strings.TrimSpace(*req.LiveConfirm)
+			if lc == "" {
+				removals = append(removals, "DESK_LIVE_CONFIRM")
+			} else if lc != "I_UNDERSTAND_REAL_MONEY" {
+				writeJSONError(w, http.StatusBadRequest, "DESK_LIVE_CONFIRM harus persis I_UNDERSTAND_REAL_MONEY (atau dikosongkan)")
+				return
+			} else {
+				updates["DESK_LIVE_CONFIRM"] = lc
+			}
+		}
+		if req.IntervalSec != nil {
+			v := *req.IntervalSec
+			if !isFinite(v) || v < MinIntervalSec || v > MaxIntervalSec {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Interval harus antara %.0f dan %.0f detik", MinIntervalSec, MaxIntervalSec))
+				return
+			}
+			updates["DESK_INTERVAL_SEC"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		if req.LLMCooldownSec != nil {
+			v := *req.LLMCooldownSec
+			if !isFinite(v) || v < 0 || v > MaxCooldownSec {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Cooldown AI harus antara 0 dan %.0f detik", MaxCooldownSec))
+				return
+			}
+			updates["DESK_GROK_COOLDOWN_SEC"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		if req.LLMEnabled != nil {
+			if *req.LLMEnabled {
+				updates["DESK_LLM_ENABLED"] = "true"
+			} else {
+				updates["DESK_LLM_ENABLED"] = "false"
+			}
+		}
+		if strings.TrimSpace(req.LLMGate) != "" {
+			gate := strings.ToLower(strings.TrimSpace(req.LLMGate))
+			if gate != "advisory" && gate != "veto" {
+				writeJSONError(w, http.StatusBadRequest, "DESK_LLM_GATE harus advisory atau veto")
+				return
+			}
+			updates["DESK_LLM_GATE"] = gate
+		}
+
+		provider := cur.LLMProvider
+		if strings.TrimSpace(req.LLMProvider) != "" {
+			provider = strings.ToLower(strings.TrimSpace(req.LLMProvider))
+			if provider != "openai-compatible" && provider != "vercel" {
+				writeJSONError(w, http.StatusBadRequest, "Provider AI harus openai-compatible atau vercel")
+				return
+			}
+			updates["DESK_LLM_PROVIDER"] = provider
+		}
+
+		if provider != "vercel" {
+			baseURL := strings.TrimSpace(req.LLMBaseURL)
+			if baseURL != "" {
+				if _, err := ValidateHTTPSURL(baseURL); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "DESK_LLM_BASE_URL harus berupa URL HTTPS yang valid")
+					return
+				}
+				updates["DESK_LLM_BASE_URL"] = baseURL
+			}
+		}
+		if model := strings.TrimSpace(req.LLMModel); model != "" {
+			if strings.ContainsAny(model, "\r\n\x00") {
+				writeJSONError(w, http.StatusBadRequest, "DESK_LLM_MODEL tidak valid")
+				return
+			}
+			updates["DESK_LLM_MODEL"] = model
+		}
+
+		// Secret fields: keep existing unless explicitly cleared or replaced.
+		if req.ClearLLMAPIKey {
+			removals = append(removals, "DESK_LLM_API_KEY")
+		} else if k := strings.TrimSpace(req.LLMAPIKey); k != "" {
+			updates["DESK_LLM_API_KEY"] = k
+		}
+		if req.ClearAIGatewayKey {
+			removals = append(removals, "AI_GATEWAY_API_KEY")
+		} else if k := strings.TrimSpace(req.AIGatewayAPIKey); k != "" {
+			updates["AI_GATEWAY_API_KEY"] = k
+		}
+		if req.ClearXAIAPIKey {
+			removals = append(removals, "XAI_API_KEY")
+		}
+
+		if req.SolanaRPCURL != nil {
+			rpcURL := strings.TrimSpace(*req.SolanaRPCURL)
+			if rpcURL != "" {
+				if _, err := ValidateHTTPSRPCURL(rpcURL); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "SOLANA_RPC_URL harus berupa URL HTTPS yang valid")
+					return
+				}
+				updates["SOLANA_RPC_URL"] = rpcURL
+			} else if cur.SolanaRPCURL != "" {
+				removals = append(removals, "SOLANA_RPC_URL")
+			}
+		}
+
+		if req.SolanaPublicKey != nil {
+			pubKey := strings.TrimSpace(*req.SolanaPublicKey)
+			if pubKey != "" {
+				if !isValidSolanaMint(pubKey) {
+					writeJSONError(w, http.StatusBadRequest, "SOLANA_PUBLIC_KEY bukan alamat Base58 Solana yang valid")
+					return
+				}
+				updates["SOLANA_PUBLIC_KEY"] = pubKey
+			} else if cur.SolanaPublicKey != "" {
+				removals = append(removals, "SOLANA_PUBLIC_KEY")
+			}
+		}
+
+		if req.ClearSolanaPrivateKey {
+			removals = append(removals, "SOLANA_PRIVATE_KEY")
+		} else if k := strings.TrimSpace(req.SolanaPrivateKey); k != "" {
+			if _, _, _, err := parseSolanaPrivateKey(k); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "SOLANA_PRIVATE_KEY tidak valid: "+err.Error())
+				return
+			}
+			updates["SOLANA_PRIVATE_KEY"] = k
+		}
+
+		if req.MaxLiveTradeUSD != nil {
+			v := *req.MaxLiveTradeUSD
+			if !isFinite(v) || v <= 0 || v > MaxLiveTradeCapUSD {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("DESK_MAX_LIVE_TRADE_USD harus antara 0.1 dan %.0f", MaxLiveTradeCapUSD))
+				return
+			}
+			updates["DESK_MAX_LIVE_TRADE_USD"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		if req.MinSolForGas != nil {
+			v := *req.MinSolForGas
+			if !isFinite(v) || v < MinLiveSolForGas || v > 10.0 {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("DESK_MIN_SOL_FOR_GAS harus antara %.3f dan 10", MinLiveSolForGas))
+				return
+			}
+			updates["DESK_MIN_SOL_FOR_GAS"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		if req.SlippageBps != nil {
+			v := *req.SlippageBps
+			if v < 1 || v > 5000 {
+				writeJSONError(w, http.StatusBadRequest, "DESK_SLIPPAGE_BPS harus antara 1 dan 5000")
+				return
+			}
+			updates["DESK_SLIPPAGE_BPS"] = strconv.Itoa(v)
+		}
+		if req.PriorityFeeLamports != nil {
+			v := *req.PriorityFeeLamports
+			if v < 0 || v > 10000000 {
+				writeJSONError(w, http.StatusBadRequest, "DESK_PRIORITY_FEE_LAMPORTS harus antara 0 dan 10000000")
+				return
+			}
+			updates["DESK_PRIORITY_FEE_LAMPORTS"] = strconv.Itoa(v)
+		}
+		if req.TxConfirmTimeoutSec != nil {
+			v := *req.TxConfirmTimeoutSec
+			if v < MinTxConfirmSec || v > MaxTxConfirmSec {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("DESK_TX_CONFIRM_TIMEOUT_SEC harus antara %d dan %d", MinTxConfirmSec, MaxTxConfirmSec))
+				return
+			}
+			updates["DESK_TX_CONFIRM_TIMEOUT_SEC"] = strconv.Itoa(v)
+		}
+		if req.MaxPriceImpactPct != nil {
+			v := *req.MaxPriceImpactPct
+			if !isFinite(v) || v < 0.5 || v > 25.0 {
+				writeJSONError(w, http.StatusBadRequest, "DESK_MAX_PRICE_IMPACT_PCT harus antara 0.5 dan 25")
+				return
+			}
+			updates["DESK_MAX_PRICE_IMPACT_PCT"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		if req.RugCheckBaseURL != nil {
+			rc := strings.TrimSpace(*req.RugCheckBaseURL)
+			if rc == "" {
+				removals = append(removals, "DESK_RUGCHECK_BASE_URL")
+			} else {
+				if _, err := ValidateHTTPSURL(rc); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "DESK_RUGCHECK_BASE_URL harus berupa URL HTTPS yang valid")
+					return
+				}
+				updates["DESK_RUGCHECK_BASE_URL"] = rc
+			}
+		}
+
+		if err := UpdateDotEnvFile(cur.EnvPath, updates, removals); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "gagal menyimpan .env: "+err.Error())
+			return
+		}
+
+		reloaded := LoadConfig(cur.EnvPath)
+		reloaded.DataDir = cur.DataDir
+		reloaded.Bind = cur.Bind
+		reloaded.Port = cur.Port
+		s.crew.ApplyConfig(reloaded)
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":       true,
+			"settings": s.buildSettingsSnapshot(),
+			"state":    s.buildUIState(s.crew.StateSnapshot()),
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": msg})
+}
+
+// buildUIState maps DeskState to the JSON schema consumed by ui_main.html.
 func (s *Server) buildUIState(st DeskState) map[string]any {
+	cfg := s.crew.ConfigSnapshot()
 	pnlUSD := round2(st.EquityUSD - st.EquityStartUSD)
 	mult := 1.0
 	if st.EquityStartUSD > 0 {
@@ -385,13 +851,16 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 			execTag = "live"
 		}
 		openPos = append(openPos, map[string]any{
+			"id":          p.ID,
+			"mint":        p.Mint,
 			"symbol":      p.Symbol,
 			"execution":   execTag,
-			"score":       80,
+			"score":       p.Score,
 			"stop_pct":    p.StopFloorPct,
 			"current_usd": round2(p.SizeUSD*p.RemainingFrac + p.PnLUSD),
 			"gain_pct":    p.PnLPct,
 			"tx_sig":      p.TxSig,
+			"took_half":   p.TookHalf,
 		})
 		ticker = append(ticker, map[string]any{
 			"symbol": p.Symbol,
@@ -402,12 +871,6 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 
 	logs := make([]map[string]any, 0, len(st.RecentLogs))
 	agentLast := map[string]string{}
-	killedTotal := 0
-	killedByRule := map[string]int{
-		"liq < $40k": 0, "mint/freeze": 0, "LP unsafe": 0,
-		"top10 > 25%": 0, "dev > 3%": 0, "bundled > 10%": 0,
-		"+80% 1h": 0, "missing data": 0,
-	}
 	for _, l := range st.RecentLogs {
 		agKey := strings.ToLower(l.Agent)
 		if _, exists := agentLast[agKey]; !exists {
@@ -429,50 +892,77 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 			"msg":   l.Message,
 			"level": lvl,
 		})
-		if agKey == "filter" && strings.HasPrefix(l.Message, "REJECT") {
-			killedTotal++
-			switch {
-			case strings.Contains(l.Message, "rule #1"):
-				killedByRule["liq < $40k"]++
-			case strings.Contains(l.Message, "rule #2"):
-				killedByRule["mint/freeze"]++
-			case strings.Contains(l.Message, "rule #3"):
-				killedByRule["LP unsafe"]++
-			case strings.Contains(l.Message, "rule #4"):
-				killedByRule["top10 > 25%"]++
-			case strings.Contains(l.Message, "rule #5"):
-				killedByRule["dev > 3%"]++
-			case strings.Contains(l.Message, "rule #6"):
-				killedByRule["bundled > 10%"]++
-			case strings.Contains(l.Message, "rule #7"):
-				killedByRule["+80% 1h"]++
-			default:
-				killedByRule["missing data"]++
-			}
+	}
+
+	killedByRule := newKilledByRuleMap()
+	for k, v := range st.KilledByRule {
+		killedByRule[k] = v
+	}
+	killedTotal := st.KilledTotal
+	scanned := st.ScannedTotal
+	traded := st.TradedTotal
+	if minTraded := len(st.OpenPositions) + len(st.ClosedTrades); traded < minTraded {
+		traded = minTraded
+	}
+
+	loggerLast := agentLast["logger"]
+	if loggerLast == "" {
+		if st.UpdatedAt != "" {
+			loggerLast = "State saved · " + st.UpdatedAt
+		} else {
+			loggerLast = "Ready"
+		}
+	}
+
+	walletPub := cfg.SolanaPublicKey
+	hasSigner := false
+	s.crew.mu.RLock()
+	if s.crew.wallet != nil {
+		if pub := s.crew.wallet.PublicKey(); pub != "" {
+			walletPub = pub
+		}
+		hasSigner = s.crew.wallet.HasSigner()
+	}
+	s.crew.mu.RUnlock()
+
+	analystBadge := "70+"
+	if cfg.LLMEnabled {
+		if cfg.LLMGate == "veto" {
+			analystBadge = "70+ · AI VETO"
+		} else {
+			analystBadge = "70+ · AI ADV"
 		}
 	}
 
 	agents := map[string]any{
 		"scout":    map[string]any{"last": agentLast["scout"], "badge": fmt.Sprintf("%d cyc", st.CycleCount)},
 		"filter":   map[string]any{"last": agentLast["filter"], "badge": fmt.Sprintf("%d killed", killedTotal)},
-		"analyst":  map[string]any{"last": agentLast["analyst"], "badge": "70+"},
+		"analyst":  map[string]any{"last": agentLast["analyst"], "badge": analystBadge},
 		"executor": map[string]any{"last": agentLast["executor"], "badge": fmt.Sprintf("%d open", len(st.OpenPositions))},
 		"risk":     map[string]any{"last": agentLast["risk"], "badge": "-6% / trail"},
-		"logger":   map[string]any{"last": agentLast["logger"], "badge": fmt.Sprintf("%d logs", len(st.RecentLogs))},
+		"logger":   map[string]any{"last": loggerLast, "badge": fmt.Sprintf("%d logs", len(st.RecentLogs))},
 	}
 
 	return map[string]any{
 		"stopped":            st.Stopped,
 		"live_armed":         st.LiveArmed,
-		"max_live_trade_usd": s.cfg.MaxLiveTradeUSD,
+		"live_status":        st.LiveStatus,
+		"max_live_trade_usd": cfg.MaxLiveTradeUSD,
 		"paper":              st.Paper,
+		"execution_mode":     cfg.ExecutionMode,
 		"mode":               st.Mode,
+		"llm_enabled":        cfg.LLMEnabled,
+		"llm_gate":           cfg.LLMGate,
+		"llm_provider":       cfg.LLMProvider,
+		"llm_model":          cfg.LLMModel,
+		"wallet_pubkey":      walletPub,
+		"has_signer":         hasSigner,
 		"equity_usd":         st.EquityUSD,
 		"pnl_usd":            pnlUSD,
 		"pnl_pct":            st.DayPnLPct,
 		"multiplier":         round2(mult),
-		"scanned":            st.CycleCount * 3,
-		"traded":             len(st.OpenPositions) + len(st.ClosedTrades),
+		"scanned":            scanned,
+		"traded":             traded,
 		"killed_total":       killedTotal,
 		"ticker":             ticker,
 		"agents":             agents,

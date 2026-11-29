@@ -2,29 +2,39 @@ package desk
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
+const maxWalletHTTPBytes = 1 << 20 // 1 MiB cap for RPC / Jupiter / DexScreener responses
+
+// ErrTxConfirmTimeout is returned when a broadcast transaction does not reach confirmed status in time.
+var ErrTxConfirmTimeout = errors.New("transaction confirmation timed out")
+
 // WalletClient handles Solana JSON-RPC, Jupiter Quote/Swap, Stage 2 simulateTransaction,
-// and Stage 3 pure-Go Ed25519 signing + sendTransaction (0 external dependencies).
+// and Stage 3 verified pure-Go Ed25519 signing + sendTransaction + confirmation reconciliation.
 type WalletClient struct {
-	cfg        *Config
-	httpClient *http.Client
-	privKey    ed25519.PrivateKey
-	pubKey     ed25519.PublicKey
-	pubKeyB58  string
+	mu           sync.RWMutex
+	cfg          *Config
+	httpClient   *http.Client
+	privKey      ed25519.PrivateKey
+	pubKey       ed25519.PublicKey
+	pubKeyB58    string
+	quoteURL     string        // optional override for tests; defaults to JupiterQuoteURL
+	pollInterval time.Duration // optional override for tests; defaults to 1500ms
 }
 
 // NewWalletClient initializes a WalletClient from Config (loads keypair if SOLANA_PRIVATE_KEY is set).
@@ -33,6 +43,9 @@ func NewWalletClient(cfg *Config) *WalletClient {
 		cfg: cfg,
 		httpClient: &http.Client{
 			Timeout: 15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 		pubKeyB58: strings.TrimSpace(cfg.SolanaPublicKey),
 	}
@@ -46,60 +59,120 @@ func NewWalletClient(cfg *Config) *WalletClient {
 	return w
 }
 
+// Close scrubs in-memory private key bytes.
+func (w *WalletClient) Close() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i := range w.privKey {
+		w.privKey[i] = 0
+	}
+	w.privKey = nil
+}
+
 // PublicKey returns the Base58 public key (derived from private key if available, else SOLANA_PUBLIC_KEY).
 func (w *WalletClient) PublicKey() string {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	return w.pubKeyB58
 }
 
 // HasSigner reports whether a valid Ed25519 private key is loaded.
 func (w *WalletClient) HasSigner() bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
 	return len(w.privKey) == ed25519.PrivateKeySize
+}
+
+func (w *WalletClient) client() *http.Client {
+	if w.httpClient != nil {
+		return w.httpClient
+	}
+	return &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // SwapResult holds the outcome of a Stage 2 dry-run or Stage 3 live swap.
 type SwapResult struct {
-	Mode      string `json:"mode"` // "dryrun" or "live"
-	Signature string `json:"signature,omitempty"`
-	OutAmount string `json:"out_amount,omitempty"`
-	SimOK     bool   `json:"sim_ok"`
-	SimLogs   string `json:"sim_logs,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Mode            string `json:"mode"` // "dryrun" or "live"
+	Signature       string `json:"signature,omitempty"`
+	OutAmount       string `json:"out_amount,omitempty"`
+	SimOK           bool   `json:"sim_ok"`
+	SimLogs         string `json:"sim_logs,omitempty"`
+	Confirmed       bool   `json:"confirmed"`
+	ConfirmTimedOut bool   `json:"confirm_timed_out,omitempty"`
+	BoughtRaw       uint64 `json:"bought_raw,omitempty"`
+	RemainingRaw    uint64 `json:"remaining_raw,omitempty"`
+	Error           string `json:"error,omitempty"`
 }
 
-// ExecuteBuy runs Stage 2 (dryrun simulateTransaction) or Stage 3 (live signed sendTransaction)
+// ExecuteBuy runs Stage 2 (dryrun simulateTransaction) or Stage 3 (live verified signed sendTransaction)
 // swapping SOL -> targetMint for roughly usdAmount (capped by MaxLiveTradeUSD in live mode).
 func (w *WalletClient) ExecuteBuy(targetMint string, usdAmount float64, live bool) SwapResult {
+	return w.ExecuteBuyContext(context.Background(), targetMint, usdAmount, live)
+}
+
+func (w *WalletClient) ExecuteBuyContext(ctx context.Context, targetMint string, usdAmount float64, live bool) SwapResult {
 	res := SwapResult{Mode: "dryrun"}
 	if live {
 		res.Mode = "live"
 	}
-	if w.cfg.SolanaRPCURL == "" {
-		res.Error = "SOLANA_RPC_URL belum diset"
+	if w.cfg == nil {
+		res.Error = "konfigurasi wallet belum siap"
 		return res
 	}
-	if w.pubKeyB58 == "" {
+	if live {
+		if armed, reason := w.cfg.IsLiveExecutionArmed(); !armed {
+			res.Error = "live trading belum aktif: " + reason
+			return res
+		}
+		if !w.HasSigner() {
+			res.Error = "SOLANA_PRIVATE_KEY tidak valid untuk signing"
+			return res
+		}
+	}
+	if _, err := ValidateHTTPSRPCURL(w.cfg.SolanaRPCURL); err != nil {
+		res.Error = "SOLANA_RPC_URL harus berupa URL HTTPS yang valid"
+		return res
+	}
+	if !isValidSolanaMint(targetMint) {
+		res.Error = "mint token tidak valid"
+		return res
+	}
+	pub := w.PublicKey()
+	if pub == "" {
 		res.Error = "SOLANA_PUBLIC_KEY / SOLANA_PRIVATE_KEY belum diset"
 		return res
 	}
-	if live && !w.HasSigner() {
-		res.Error = "SOLANA_PRIVATE_KEY tidak valid untuk signing"
+	if !isFinite(usdAmount) || usdAmount <= 0 {
+		res.Error = "nominal pembelian tidak valid"
 		return res
 	}
-
-	// Estimate SOL lamports (using conservative $150/SOL fallback if needed; capped by burner limit)
 	if live && usdAmount > w.cfg.MaxLiveTradeUSD {
 		usdAmount = w.cfg.MaxLiveTradeUSD
 	}
-	solPrice := w.fetchSolPriceUSD()
+
+	solPrice := w.fetchSolPriceUSDContext(ctx)
+	if !isFinite(solPrice) || solPrice <= 0 {
+		solPrice = 150.0
+	}
 	solAmount := usdAmount / solPrice
-	lamports := uint64(solAmount * 1e9)
+	lamportsFloat := solAmount * 1e9
+	if !isFinite(lamportsFloat) || lamportsFloat <= 0 || lamportsFloat > float64(math.MaxUint64/2) {
+		res.Error = "perhitungan lamports tidak valid"
+		return res
+	}
+	lamports := uint64(lamportsFloat)
 	if lamports < 100000 {
 		lamports = 100000 // min 0.0001 SOL
 	}
 
-	// Gas balance guard in live mode
+	var preTokenBal uint64
 	if live {
-		bal, err := w.GetBalanceSOL(w.pubKeyB58)
+		bal, err := w.GetBalanceSOLContext(ctx, pub)
 		if err != nil {
 			res.Error = "gagal cek saldo SOL: " + err.Error()
 			return res
@@ -108,42 +181,147 @@ func (w *WalletClient) ExecuteBuy(targetMint string, usdAmount float64, live boo
 			res.Error = fmt.Sprintf("saldo SOL %.4f kurang (butuh %.4f + gas %.4f)", bal, solAmount, w.cfg.MinSolForGas)
 			return res
 		}
+		if b, err := w.GetTokenBalanceRawContext(ctx, pub, targetMint); err == nil {
+			preTokenBal = b
+		}
 	}
 
-	return w.swapTokens(SolMint, targetMint, strconv.FormatUint(lamports, 10), live)
+	res = w.swapTokensContext(ctx, SolMint, targetMint, strconv.FormatUint(lamports, 10), lamports, live)
+	if !live || (res.Error != "" && !res.ConfirmTimedOut) {
+		return res
+	}
+
+	// Post-buy on-chain SPL balance reconciliation.
+	if postBal, err := w.GetTokenBalanceRawContext(ctx, pub, targetMint); err == nil {
+		if postBal > preTokenBal {
+			res.BoughtRaw = postBal - preTokenBal
+			if res.ConfirmTimedOut {
+				// Confirmed via on-chain token balance delta despite RPC status poll timeout.
+				res.Confirmed = true
+				res.ConfirmTimedOut = false
+				res.Error = ""
+			}
+		}
+	}
+	return res
 }
 
 // ExecuteSell sells a fraction (e.g. 0.5 for take-half, 1.0 for full exit) of tokenMint -> SOL.
 func (w *WalletClient) ExecuteSell(tokenMint string, frac float64, live bool) SwapResult {
+	return w.ExecuteSellContext(context.Background(), tokenMint, frac, live)
+}
+
+func (w *WalletClient) ExecuteSellContext(ctx context.Context, tokenMint string, frac float64, live bool) SwapResult {
 	res := SwapResult{Mode: "dryrun"}
 	if live {
 		res.Mode = "live"
 	}
-	if w.cfg.SolanaRPCURL == "" || w.pubKeyB58 == "" {
+	if w.cfg == nil {
+		res.Error = "konfigurasi wallet belum siap"
+		return res
+	}
+	if live {
+		if armed, reason := w.cfg.IsLiveExecutionArmed(); !armed {
+			res.Error = "live trading belum aktif: " + reason
+			return res
+		}
+		if !w.HasSigner() {
+			res.Error = "SOLANA_PRIVATE_KEY tidak valid untuk signing"
+			return res
+		}
+	}
+	if _, err := ValidateHTTPSRPCURL(w.cfg.SolanaRPCURL); err != nil {
+		res.Error = "SOLANA_RPC_URL harus berupa URL HTTPS yang valid"
+		return res
+	}
+	if !isValidSolanaMint(tokenMint) {
+		res.Error = "mint token tidak valid"
+		return res
+	}
+	pub := w.PublicKey()
+	if pub == "" {
 		res.Error = "RPC / wallet belum diset"
 		return res
 	}
-	rawBal, err := w.GetTokenBalanceRaw(w.pubKeyB58, tokenMint)
+	if !isFinite(frac) || frac <= 0 || frac > 1.0 {
+		res.Error = "fraksi jual tidak valid"
+		return res
+	}
+	rawBal, err := w.GetTokenBalanceRawContext(ctx, pub, tokenMint)
 	if err != nil || rawBal == 0 {
 		res.Error = "saldo token 0 atau gagal baca SPL balance"
 		return res
 	}
-	sellRaw := uint64(float64(rawBal) * frac)
-	if sellRaw == 0 {
-		sellRaw = rawBal
+	sellRaw := scaleUint64Fraction(rawBal, frac)
+	// maxSolLamports=0 forbids any SOL outflow beyond rent buffer on sell transactions.
+	res = w.swapTokensContext(ctx, tokenMint, SolMint, strconv.FormatUint(sellRaw, 10), 0, live)
+	if !live || (res.Error != "" && !res.ConfirmTimedOut) {
+		return res
 	}
-	return w.swapTokens(tokenMint, SolMint, strconv.FormatUint(sellRaw, 10), live)
+
+	// Post-sell on-chain SPL balance reconciliation.
+	if postBal, err := w.GetTokenBalanceRawContext(ctx, pub, tokenMint); err == nil {
+		res.RemainingRaw = postBal
+		if res.ConfirmTimedOut && postBal < rawBal {
+			res.Confirmed = true
+			res.ConfirmTimedOut = false
+			res.Error = ""
+		}
+	}
+	return res
+}
+
+func scaleUint64Fraction(rawBal uint64, frac float64) uint64 {
+	if rawBal == 0 {
+		return 0
+	}
+	if frac >= 1.0 {
+		return rawBal
+	}
+	bps := uint64(math.Round(frac * 10000.0))
+	if bps >= 10000 {
+		return rawBal
+	}
+	if bps == 0 {
+		return 1
+	}
+	n := new(big.Int).SetUint64(rawBal)
+	n.Mul(n, new(big.Int).SetUint64(bps))
+	n.Quo(n, big.NewInt(10000))
+	out := n.Uint64()
+	if out == 0 {
+		return 1
+	}
+	if out > rawBal {
+		return rawBal
+	}
+	return out
 }
 
 func (w *WalletClient) swapTokens(inputMint, outputMint, amountRaw string, live bool) SwapResult {
-	if live { return SwapResult{Mode: "live", Error: "live execution disabled pending safety audit"} }
+	return w.swapTokensContext(context.Background(), inputMint, outputMint, amountRaw, 0, live)
+}
+
+func (w *WalletClient) swapTokensContext(ctx context.Context, inputMint, outputMint, amountRaw string, maxSolLamports uint64, live bool) SwapResult {
 	res := SwapResult{Mode: "dryrun"}
 	if live {
 		res.Mode = "live"
+		if w.cfg == nil {
+			res.Error = "live execution blocked: wallet config missing"
+			return res
+		}
+		if armed, reason := w.cfg.IsLiveExecutionArmed(); !armed {
+			res.Error = "live execution blocked: " + reason
+			return res
+		}
+		if !w.HasSigner() {
+			res.Error = "live execution blocked: no Ed25519 signer loaded"
+			return res
+		}
 	}
 
-	// 1. Jupiter Quote
-	quoteRaw, outAmt, err := w.GetJupiterQuote(inputMint, outputMint, amountRaw)
+	// 1. Jupiter Quote (with mint, amount, and price-impact verification)
+	quoteRaw, outAmt, err := w.GetJupiterQuoteContext(ctx, inputMint, outputMint, amountRaw)
 	if err != nil {
 		res.Error = "Jupiter quote error: " + err.Error()
 		return res
@@ -151,7 +329,7 @@ func (w *WalletClient) swapTokens(inputMint, outputMint, amountRaw string, live 
 	res.OutAmount = outAmt
 
 	// 2. Jupiter Swap Transaction
-	txB64, err := w.BuildJupiterSwapTx(quoteRaw)
+	txB64, err := w.BuildJupiterSwapTxContext(ctx, quoteRaw)
 	if err != nil {
 		res.Error = "Jupiter swap tx error: " + err.Error()
 		return res
@@ -159,7 +337,7 @@ func (w *WalletClient) swapTokens(inputMint, outputMint, amountRaw string, live 
 
 	// 3. Stage 2: Dry-Run simulateTransaction (no private key needed)
 	if !live {
-		ok, logs, err := w.SimulateTransaction(txB64)
+		ok, logs, err := w.SimulateTransactionContext(ctx, txB64)
 		res.SimOK = ok
 		res.SimLogs = logs
 		if err != nil {
@@ -168,67 +346,171 @@ func (w *WalletClient) swapTokens(inputMint, outputMint, amountRaw string, live 
 		return res
 	}
 
-	// 4. Stage 3: Sign with Ed25519 and broadcast sendTransaction
-	signedB64, err := w.signSolanaTx(txB64)
+	// 4. Stage 3 Live: Verify transaction structure, signer, allowlisted programs & SOL cap BEFORE signing.
+	signedB64, err := w.verifyAndSignSolanaTx(txB64, maxSolLamports)
 	if err != nil {
-		res.Error = "sign tx error: " + err.Error()
+		res.Error = "verifikasi/sign tx gagal: " + err.Error()
 		return res
 	}
-	sig, err := w.SendTransaction(signedB64)
+
+	// 5. Mandatory preflight simulation before broadcasting real funds.
+	simOK, simLogs, simErr := w.SimulateTransactionContext(ctx, txB64)
+	res.SimOK = simOK
+	res.SimLogs = simLogs
+	if !simOK || simErr != nil {
+		if simErr != nil {
+			res.Error = "preflight simulation gagal: " + simErr.Error()
+		} else {
+			res.Error = "preflight simulation gagal"
+		}
+		return res
+	}
+
+	// 6. Broadcast signed transaction to Solana RPC.
+	sig, err := w.SendTransactionContext(ctx, signedB64)
 	if err != nil {
 		res.Error = "sendTransaction error: " + err.Error()
 		return res
 	}
-	res.SimOK = true
 	res.Signature = sig
+
+	// 7. Wait for on-chain confirmation (confirmed/finalized).
+	timeoutSec := DefaultTxConfirmSec
+	if w.cfg != nil && w.cfg.TxConfirmTimeoutSec >= MinTxConfirmSec {
+		timeoutSec = w.cfg.TxConfirmTimeoutSec
+	}
+	if err := w.ConfirmTransactionContext(ctx, sig, time.Duration(timeoutSec)*time.Second); err != nil {
+		if errors.Is(err, ErrTxConfirmTimeout) {
+			res.ConfirmTimedOut = true
+			res.Error = fmt.Sprintf("tx %s dikirim tetapi konfirmasi timeout (%ds)", sig, timeoutSec)
+			return res
+		}
+		res.Error = "tx on-chain gagal: " + err.Error()
+		return res
+	}
+
+	res.Confirmed = true
 	return res
 }
 
 // GetJupiterQuote fetches a swap quote from Jupiter v1 API.
 func (w *WalletClient) GetJupiterQuote(inputMint, outputMint, amountRaw string) (json.RawMessage, string, error) {
-	u, _ := url.Parse(JupiterQuoteURL)
+	return w.GetJupiterQuoteContext(context.Background(), inputMint, outputMint, amountRaw)
+}
+
+func (w *WalletClient) GetJupiterQuoteContext(ctx context.Context, inputMint, outputMint, amountRaw string) (json.RawMessage, string, error) {
+	quoteEndpoint := JupiterQuoteURL
+	if w.quoteURL != "" {
+		quoteEndpoint = w.quoteURL
+	}
+	u, err := ValidateHTTPSURL(quoteEndpoint)
+	if err != nil {
+		return nil, "", err
+	}
+	slippage := 150
+	maxImpact := DefaultMaxPriceImpact
+	if w.cfg != nil {
+		if w.cfg.SlippageBps > 0 {
+			slippage = w.cfg.SlippageBps
+		}
+		if isFinite(w.cfg.MaxPriceImpactPct) && w.cfg.MaxPriceImpactPct > 0 {
+			maxImpact = w.cfg.MaxPriceImpactPct
+		}
+	}
 	q := u.Query()
 	q.Set("inputMint", inputMint)
 	q.Set("outputMint", outputMint)
 	q.Set("amount", amountRaw)
-	q.Set("slippageBps", strconv.Itoa(w.cfg.SlippageBps))
+	q.Set("slippageBps", strconv.Itoa(slippage))
 	u.RawQuery = q.Encode()
 
-	resp, err := w.httpClient.Get(u.String())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	resp, err := w.client().Do(req)
 	if err != nil {
 		return nil, "", err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 200 {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWalletHTTPBytes))
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode != http.StatusOK {
 		return nil, "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 180))
 	}
 	var parsed struct {
-		OutAmount string `json:"outAmount"`
+		InputMint      string `json:"inputMint"`
+		OutputMint     string `json:"outputMint"`
+		InAmount       string `json:"inAmount"`
+		OutAmount      string `json:"outAmount"`
+		PriceImpactPct string `json:"priceImpactPct"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil || parsed.OutAmount == "" {
 		return nil, "", errors.New("invalid quote response")
+	}
+	if parsed.InputMint != "" && parsed.InputMint != inputMint {
+		return nil, "", errors.New("quote inputMint mismatch")
+	}
+	if parsed.OutputMint != "" && parsed.OutputMint != outputMint {
+		return nil, "", errors.New("quote outputMint mismatch")
+	}
+	if parsed.InAmount != "" && parsed.InAmount != amountRaw {
+		return nil, "", errors.New("quote inAmount mismatch")
+	}
+	if outNum, err := strconv.ParseUint(parsed.OutAmount, 10, 64); err != nil || outNum == 0 {
+		return nil, "", errors.New("invalid quote outAmount")
+	}
+	if impactStr := strings.TrimSpace(parsed.PriceImpactPct); impactStr != "" {
+		if impact, err := strconv.ParseFloat(impactStr, 64); err == nil {
+			if !isFinite(impact) || math.Abs(impact) > maxImpact {
+				return nil, "", fmt.Errorf("price impact %.2f%% melebihi batas %.1f%%", impact, maxImpact)
+			}
+		}
 	}
 	return json.RawMessage(body), parsed.OutAmount, nil
 }
 
 // BuildJupiterSwapTx requests a serialized base64 transaction from Jupiter Swap API.
 func (w *WalletClient) BuildJupiterSwapTx(quoteResponse json.RawMessage) (string, error) {
+	return w.BuildJupiterSwapTxContext(context.Background(), quoteResponse)
+}
+
+func (w *WalletClient) BuildJupiterSwapTxContext(ctx context.Context, quoteResponse json.RawMessage) (string, error) {
+	if w.cfg == nil {
+		return "", errors.New("wallet config missing")
+	}
+	u, err := ValidateHTTPSURL(w.cfg.JupiterSwapURL)
+	if err != nil {
+		return "", fmt.Errorf("invalid DESK_JUPITER_SWAP_URL: %w", err)
+	}
 	payload := map[string]any{
 		"quoteResponse":             quoteResponse,
-		"userPublicKey":             w.pubKeyB58,
+		"userPublicKey":             w.PublicKey(),
 		"wrapAndUnwrapSol":          true,
 		"dynamicComputeUnitLimit":   true,
 		"prioritizationFeeLamports": w.cfg.PriorityFeeLamports,
 	}
-	b, _ := json.Marshal(payload)
-	resp, err := w.httpClient.Post(w.cfg.JupiterSwapURL, "application/json", bytes.NewReader(b))
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(b))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := w.client().Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 200 {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWalletHTTPBytes))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 180))
 	}
 	var parsed struct {
@@ -240,8 +522,12 @@ func (w *WalletClient) BuildJupiterSwapTx(quoteResponse json.RawMessage) (string
 	return parsed.SwapTransaction, nil
 }
 
-// SimulateTransaction runs Solana RPC simulateTransaction (Stage 2 dry-run).
+// SimulateTransaction runs Solana RPC simulateTransaction (Stage 2 dry-run & Stage 3 preflight).
 func (w *WalletClient) SimulateTransaction(txB64 string) (bool, string, error) {
+	return w.SimulateTransactionContext(context.Background(), txB64)
+}
+
+func (w *WalletClient) SimulateTransactionContext(ctx context.Context, txB64 string) (bool, string, error) {
 	params := []any{
 		txB64,
 		map[string]any{
@@ -251,7 +537,7 @@ func (w *WalletClient) SimulateTransaction(txB64 string) (bool, string, error) {
 			"commitment":             "processed",
 		},
 	}
-	raw, err := w.rpcCall("simulateTransaction", params)
+	raw, err := w.rpcCallContext(ctx, "simulateTransaction", params)
 	if err != nil {
 		return false, "", err
 	}
@@ -272,8 +558,18 @@ func (w *WalletClient) SimulateTransaction(txB64 string) (bool, string, error) {
 	return true, truncate(logsStr, 200), nil
 }
 
-// SendTransaction broadcasts a signed base64 transaction to Solana RPC (Stage 3 live).
+// SendTransaction broadcasts a signed base64 transaction to Solana RPC when live mode is armed.
 func (w *WalletClient) SendTransaction(signedTxB64 string) (string, error) {
+	return w.SendTransactionContext(context.Background(), signedTxB64)
+}
+
+func (w *WalletClient) SendTransactionContext(ctx context.Context, signedTxB64 string) (string, error) {
+	if w.cfg == nil {
+		return "", errors.New("wallet config missing")
+	}
+	if armed, reason := w.cfg.IsLiveExecutionArmed(); !armed {
+		return "", errors.New("live execution blocked: " + reason)
+	}
 	params := []any{
 		signedTxB64,
 		map[string]any{
@@ -283,7 +579,7 @@ func (w *WalletClient) SendTransaction(signedTxB64 string) (string, error) {
 			"maxRetries":          3,
 		},
 	}
-	raw, err := w.rpcCall("sendTransaction", params)
+	raw, err := w.rpcCallContext(ctx, "sendTransaction", params)
 	if err != nil {
 		return "", err
 	}
@@ -294,9 +590,66 @@ func (w *WalletClient) SendTransaction(signedTxB64 string) (string, error) {
 	return sig, nil
 }
 
+// ConfirmTransactionContext polls Solana RPC getSignatureStatuses until the transaction reaches
+// confirmed/finalized status, fails on-chain, or hits the timeout.
+func (w *WalletClient) ConfirmTransactionContext(ctx context.Context, sig string, timeout time.Duration) error {
+	if strings.TrimSpace(sig) == "" {
+		return errors.New("empty signature")
+	}
+	if timeout <= 0 {
+		timeout = time.Duration(DefaultTxConfirmSec) * time.Second
+	}
+	interval := w.pollInterval
+	if interval <= 0 {
+		interval = 1500 * time.Millisecond
+	}
+	confirmCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	for {
+		raw, err := w.rpcCallContext(confirmCtx, "getSignatureStatuses", []any{
+			[]string{sig},
+			map[string]any{"searchTransactionHistory": true},
+		})
+		if err == nil {
+			var res struct {
+				Value []*struct {
+					Err                any    `json:"err"`
+					ConfirmationStatus string `json:"confirmationStatus"`
+				} `json:"value"`
+			}
+			if json.Unmarshal(raw, &res) == nil && len(res.Value) > 0 && res.Value[0] != nil {
+				st := res.Value[0]
+				if st.Err != nil {
+					errB, _ := json.Marshal(st.Err)
+					return fmt.Errorf("tx error: %s", string(errB))
+				}
+				if st.ConfirmationStatus == "confirmed" || st.ConfirmationStatus == "finalized" {
+					return nil
+				}
+			}
+		}
+
+		timer := time.NewTimer(interval)
+		select {
+		case <-confirmCtx.Done():
+			timer.Stop()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return ErrTxConfirmTimeout
+		case <-timer.C:
+		}
+	}
+}
+
 // GetBalanceSOL queries native SOL balance via Solana RPC.
 func (w *WalletClient) GetBalanceSOL(pubkey string) (float64, error) {
-	raw, err := w.rpcCall("getBalance", []any{pubkey, map[string]any{"commitment": "confirmed"}})
+	return w.GetBalanceSOLContext(context.Background(), pubkey)
+}
+
+func (w *WalletClient) GetBalanceSOLContext(ctx context.Context, pubkey string) (float64, error) {
+	raw, err := w.rpcCallContext(ctx, "getBalance", []any{pubkey, map[string]any{"commitment": "confirmed"}})
 	if err != nil {
 		return 0, err
 	}
@@ -311,7 +664,11 @@ func (w *WalletClient) GetBalanceSOL(pubkey string) (float64, error) {
 
 // GetTokenBalanceRaw queries raw SPL token balance for a mint.
 func (w *WalletClient) GetTokenBalanceRaw(ownerPubkey, mint string) (uint64, error) {
-	raw, err := w.rpcCall("getTokenAccountsByOwner", []any{
+	return w.GetTokenBalanceRawContext(context.Background(), ownerPubkey, mint)
+}
+
+func (w *WalletClient) GetTokenBalanceRawContext(ctx context.Context, ownerPubkey, mint string) (uint64, error) {
+	raw, err := w.rpcCallContext(ctx, "getTokenAccountsByOwner", []any{
 		ownerPubkey,
 		map[string]any{"mint": mint},
 		map[string]any{"encoding": "jsonParsed"},
@@ -347,18 +704,43 @@ func (w *WalletClient) GetTokenBalanceRaw(ownerPubkey, mint string) (uint64, err
 }
 
 func (w *WalletClient) rpcCall(method string, params any) (json.RawMessage, error) {
-	reqBody, _ := json.Marshal(map[string]any{
+	return w.rpcCallContext(context.Background(), method, params)
+}
+
+func (w *WalletClient) rpcCallContext(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if w.cfg == nil {
+		return nil, errors.New("wallet config missing")
+	}
+	u, err := ValidateHTTPSRPCURL(w.cfg.SolanaRPCURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid SOLANA_RPC_URL: %w", err)
+	}
+	reqBody, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
 		"method":  method,
 		"params":  params,
 	})
-	resp, err := w.httpClient.Post(w.cfg.SolanaRPCURL, "application/json", bytes.NewReader(reqBody))
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(reqBody))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := w.client().Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWalletHTTPBytes))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("rpc HTTP %d", resp.StatusCode)
+	}
 	var envelope struct {
 		Result json.RawMessage `json:"result"`
 		Error  *struct {
@@ -376,58 +758,64 @@ func (w *WalletClient) rpcCall(method string, params any) (json.RawMessage, erro
 }
 
 func (w *WalletClient) fetchSolPriceUSD() float64 {
-	resp, err := w.httpClient.Get(DexScreenerPairsURL + SolMint)
+	return w.fetchSolPriceUSDContext(context.Background())
+}
+
+func (w *WalletClient) fetchSolPriceUSDContext(ctx context.Context) float64 {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, DexScreenerPairsURL+url.PathEscape(SolMint), nil)
+	if err != nil {
+		return 150.0
+	}
+	resp, err := w.client().Do(req)
 	if err == nil {
 		defer resp.Body.Close()
-		var p struct {
-			Pairs []struct {
-				PriceUSD string `json:"priceUsd"`
-			} `json:"pairs"`
-		}
-		if json.NewDecoder(resp.Body).Decode(&p) == nil && len(p.Pairs) > 0 {
-			if f, err := strconv.ParseFloat(p.Pairs[0].PriceUSD, 64); err == nil && f > 10 {
-				return f
+		if resp.StatusCode == http.StatusOK {
+			var p struct {
+				Pairs []struct {
+					ChainID   string `json:"chainId"`
+					PriceUSD  string `json:"priceUsd"`
+					Liquidity struct {
+						USD float64 `json:"usd"`
+					} `json:"liquidity"`
+				} `json:"pairs"`
+			}
+			if json.NewDecoder(io.LimitReader(resp.Body, maxWalletHTTPBytes)).Decode(&p) == nil {
+				bestPrice := 0.0
+				bestLiq := -1.0
+				for _, pair := range p.Pairs {
+					if pair.ChainID != "" && !strings.EqualFold(pair.ChainID, "solana") {
+						continue
+					}
+					f, err := strconv.ParseFloat(pair.PriceUSD, 64)
+					if err != nil || !isFinite(f) || f <= 1.0 {
+						continue
+					}
+					liq := pair.Liquidity.USD
+					if !isFinite(liq) || liq < 0 {
+						liq = 0
+					}
+					if liq > bestLiq {
+						bestLiq = liq
+						bestPrice = f
+					}
+				}
+				if bestPrice > 1.0 {
+					return bestPrice
+				}
 			}
 		}
 	}
 	return 150.0
 }
 
-// signSolanaTx signs a base64-encoded Solana legacy or versioned transaction in slot 0 using Ed25519.
-func (w *WalletClient) signSolanaTx(txB64 string) (string, error) {
-	if !w.HasSigner() {
-		return "", errors.New("no Ed25519 private key loaded")
-	}
-	raw, err := base64.StdEncoding.DecodeString(txB64)
-	if err != nil {
-		return "", err
-	}
-	sigCount, offset := readCompactU16(raw)
-	if sigCount < 1 || len(raw) < offset+sigCount*64+1 {
-		return "", errors.New("malformed Solana transaction")
-	}
-	msgBytes := raw[offset+sigCount*64:]
-	sig := ed25519.Sign(w.privKey, msgBytes)
-	copy(raw[offset:offset+64], sig)
-	return base64.StdEncoding.EncodeToString(raw), nil
-}
-
-func readCompactU16(b []byte) (int, int) {
-	var val, shift int
-	for i := 0; i < len(b) && i < 3; i++ {
-		val |= int(b[i]&0x7f) << shift
-		if b[i]&0x80 == 0 {
-			return val, i + 1
-		}
-		shift += 7
-	}
-	return 0, 0
-}
-
-// parseSolanaPrivateKey accepts Base58 64-byte keypair, JSON byte array "[1,2,...]", or path to keypair.json.
+// parseSolanaPrivateKey accepts Base58 64-byte keypair, JSON byte array "[1,2,...]",
+// or a small regular file path (<= 4 KiB) to keypair.json.
 func parseSolanaPrivateKey(input string) (ed25519.PrivateKey, ed25519.PublicKey, string, error) {
 	s := strings.TrimSpace(input)
-	if _, err := os.Stat(s); err == nil {
+	if s == "" {
+		return nil, nil, "", errors.New("empty private key")
+	}
+	if info, err := os.Stat(s); err == nil && info.Mode().IsRegular() && info.Size() <= 4096 {
 		if b, err := os.ReadFile(s); err == nil {
 			s = strings.TrimSpace(string(b))
 		}
@@ -452,14 +840,29 @@ func parseSolanaPrivateKey(input string) (ed25519.PrivateKey, ed25519.PublicKey,
 		return priv, pub, base58Encode(pub), nil
 	}
 	if len(raw) == 64 {
-		priv := ed25519.PrivateKey(raw)
-		pub := ed25519.PublicKey(raw[32:])
-		return priv, pub, base58Encode(pub), nil
+		derived := ed25519.NewKeyFromSeed(raw[:32])
+		derivedPub := derived.Public().(ed25519.PublicKey)
+		if !bytes.Equal(derivedPub, raw[32:]) {
+			return nil, nil, "", errors.New("keypair public key does not match seed")
+		}
+		return derived, derivedPub, base58Encode(derivedPub), nil
 	}
 	return nil, nil, "", fmt.Errorf("invalid keypair length: %d", len(raw))
 }
 
 const b58Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+func isValidSolanaMint(s string) bool {
+	if len(s) < 32 || len(s) > 44 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if strings.IndexByte(b58Alphabet, s[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
 
 func base58Encode(input []byte) string {
 	x := new(big.Int).SetBytes(input)
@@ -506,8 +909,12 @@ func base58Decode(s string) ([]byte, error) {
 }
 
 func truncate(s string, max int) string {
-	if len(s) <= max {
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
-	return s[:max] + "..."
+	if max <= 0 {
+		return ""
+	}
+	return string(runes[:max]) + "..."
 }
