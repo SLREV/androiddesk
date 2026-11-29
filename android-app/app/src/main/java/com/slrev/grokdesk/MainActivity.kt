@@ -644,6 +644,13 @@ class MainActivity : AppCompatActivity() {
         container.addView(privKeyInput)
         container.addView(clearPrivKeyCheck)
 
+        val jupStatus = if (parsed.hasJupiterApiKey) "Tersimpan" else "Kosong"
+        container.addView(fieldLabel("Jupiter API Key (DESK_JUPITER_API_KEY · gratis portal.jup.ag) · Status: $jupStatus"))
+        val jupKeyInput = secretEditText("Kosongkan utk pertahankan (disarankan utk Live 2026)")
+        val clearJupKeyCheck = CheckBox(this).apply { text = "Hapus DESK_JUPITER_API_KEY" }
+        container.addView(jupKeyInput)
+        container.addView(clearJupKeyCheck)
+
         container.addView(fieldLabel("Slippage BPS (1–5000)"))
         val slippageInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
@@ -710,7 +717,8 @@ class MainActivity : AppCompatActivity() {
                     minSolForGas = minGasInput.text.toString(),
                     txConfirmTimeoutSec = confirmTimeoutInput.text.toString(),
                     maxPriceImpactPct = maxImpactInput.text.toString(),
-                    rugCheckBaseUrl = rugCheckInput.text.toString()
+                    rugCheckBaseUrl = rugCheckInput.text.toString(),
+                    jupiterApiKey = buildSecretChange(jupKeyInput.text.toString(), clearJupKeyCheck.isChecked)
                 )
                 val validationError = EnvSettings.validate(form)
                 if (validationError != null) {
