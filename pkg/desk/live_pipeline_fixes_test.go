@@ -268,7 +268,7 @@ func TestCycleDiagnosticCapturesExactRugCheck429Blocker(t *testing.T) {
 func TestRugCheckRealWorldNumericLPBaseQuoteAndVaults(t *testing.T) {
 	// Real RugCheck /v1/tokens/{mint}/report returns numeric floats for markets[].lp.base & quote,
 	// AMM vault addresses in liquidityA/liquidityB, and frequently null creator/insiderNetworks.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"rugged": false,
