@@ -451,7 +451,7 @@
     $("#toastText").textContent = msg;
     el.className = "banner show" + (kind ? " " + kind : "");
     if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(()=>{ el.className = "banner"; }, 6500);
+    toastTimer = setTimeout(()=>{ el.className = "banner"; }, kind === "err" ? 12000 : 6500);
   }
   $("#toastClose").onclick = ()=>{ $("#toastBanner").className = "banner"; };
 
@@ -684,7 +684,7 @@
         body:JSON.stringify({})
       });
       if(r.status===401){ location.reload(); return; }
-      const d = await r.json();
+      const d = await r.json().catch(()=>({}));
       if (!r.ok || !d.ok) {
         showToast("Tes AI gagal: " + (d.error || ("HTTP " + r.status)), "err");
       } else {

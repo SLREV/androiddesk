@@ -547,7 +547,7 @@ func (s *Server) handleLLMTest(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
 		status := http.StatusBadGateway
-		if strings.Contains(err.Error(), "invalid LLM configuration") {
+		if strings.Contains(err.Error(), "invalid LLM configuration") || strings.Contains(err.Error(), "konfigurasi tidak cocok") {
 			status = http.StatusBadRequest
 		}
 		w.WriteHeader(status)
