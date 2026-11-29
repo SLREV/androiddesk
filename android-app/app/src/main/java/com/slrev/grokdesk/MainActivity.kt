@@ -345,6 +345,31 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(errorView)
 
+        val (liveArmedNow, liveStatusMsg) = EnvSettings.diagnoseLiveStatus(parsed)
+        val liveStatusBanner = TextView(this).apply {
+            text = liveStatusMsg
+            textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(
+                when {
+                    liveArmedNow -> Color.parseColor("#E6F4EC")
+                    parsed.executionMode == "live" -> Color.parseColor("#FDECEC")
+                    else -> Color.parseColor("#FEF6E4")
+                }
+            )
+            setTextColor(
+                when {
+                    liveArmedNow -> Color.parseColor("#137333")
+                    parsed.executionMode == "live" -> Color.parseColor("#C5221F")
+                    else -> Color.parseColor("#B06000")
+                }
+            )
+        }
+        container.addView(liveStatusBanner, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
+
         container.addView(TextView(this).apply {
             text = "Konfigurasi disimpan privat lokal tanpa enkripsi tambahan. Untuk On-Chain Live Trade gunakan burner wallet terbatas; semua swap diverifikasi parser Solana & disimulasikan sebelum dikirim."
             textSize = 12f
@@ -382,24 +407,45 @@ class MainActivity : AppCompatActivity() {
         container.addView(execSpinner)
 
         val liveConfirmLabel = fieldLabel("Konfirmasi Dana Nyata (DESK_LIVE_CONFIRM)")
+        val liveConfirmCheck = CheckBox(this).apply {
+            text = "Saya paham risiko uang asli (isi ${EnvSettings.LIVE_CONFIRM_PHRASE})"
+            isChecked = parsed.liveConfirm == EnvSettings.LIVE_CONFIRM_PHRASE
+        }
         val liveConfirmInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             hint = EnvSettings.LIVE_CONFIRM_PHRASE
             setText(parsed.liveConfirm)
             configureNoLearningIme(this)
         }
+        liveConfirmCheck.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked) {
+                if (liveConfirmInput.text.toString().trim() != EnvSettings.LIVE_CONFIRM_PHRASE) {
+                    liveConfirmInput.setText(EnvSettings.LIVE_CONFIRM_PHRASE)
+                }
+            } else if (liveConfirmInput.text.toString().trim() == EnvSettings.LIVE_CONFIRM_PHRASE) {
+                liveConfirmInput.setText("")
+            }
+        }
         container.addView(liveConfirmLabel)
+        container.addView(liveConfirmCheck)
         container.addView(liveConfirmInput)
 
         fun updateExecVisibility(isLive: Boolean) {
             liveConfirmLabel.visibility = if (isLive) View.VISIBLE else View.GONE
+            liveConfirmCheck.visibility = if (isLive) View.VISIBLE else View.GONE
             liveConfirmInput.visibility = if (isLive) View.VISIBLE else View.GONE
         }
         updateExecVisibility(parsed.executionMode == "live")
 
+        var initialExecSelection = true
         execSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                updateExecVisibility(position == 2)
+                val isLive = position == 2
+                updateExecVisibility(isLive)
+                if (!initialExecSelection && isLive && modeSpinner.selectedItemPosition != 1) {
+                    modeSpinner.setSelection(1)
+                }
+                initialExecSelection = false
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
@@ -593,7 +639,7 @@ class MainActivity : AppCompatActivity() {
 
         val privStatus = if (parsed.hasSolanaPrivateKey) "Tersimpan" else "Kosong"
         container.addView(fieldLabel("Solana Private Key (SOLANA_PRIVATE_KEY) · Status: $privStatus"))
-        val privKeyInput = secretEditText("Kosongkan untuk mempertahankan kunci tersimpan")
+        val privKeyInput = secretEditText("Base58 / [bytes JSON] / hex · kosongkan utk pertahankan")
         val clearPrivKeyCheck = CheckBox(this).apply { text = "Hapus SOLANA_PRIVATE_KEY" }
         container.addView(privKeyInput)
         container.addView(clearPrivKeyCheck)

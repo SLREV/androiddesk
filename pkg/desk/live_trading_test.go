@@ -6,10 +6,12 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -581,5 +583,232 @@ func TestLLMGateVetoAndDashboardEndpoints(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || walletRes["ok"] != true {
 		t.Fatalf("unexpected /api/wallet response status=%d body=%+v", resp.StatusCode, walletRes)
+	}
+}
+
+func TestWIBTimezoneHelpers(t *testing.T) {
+	iso := nowISO()
+	if !strings.HasSuffix(iso, "+07:00") {
+		t.Fatalf("expected WIB +07:00 RFC3339 timestamp, got %q", iso)
+	}
+	clock := nowWIBClock()
+	if !strings.HasSuffix(clock, " WIB") || len(clock) != len("15:04:05 WIB") {
+		t.Fatalf("unexpected WIB clock format: %q", clock)
+	}
+	if today := todayWIB(); today != nowWIB().Format("2006-01-02") {
+		t.Fatalf("todayWIB mismatch: %q", today)
+	}
+	got := formatWIBTimestamp("2026-05-01T10:15:30Z")
+	if got != "01 May 17:15:30 WIB" {
+		t.Fatalf("expected 01 May 17:15:30 WIB, got %q", got)
+	}
+}
+
+func TestParseSolanaPrivateKeyMultiFormats(t *testing.T) {
+	seed := bytes.Repeat([]byte{0x42}, ed25519.SeedSize)
+	priv := ed25519.NewKeyFromSeed(seed)
+	expectedPub := base58Encode(priv.Public().(ed25519.PublicKey))
+
+	// Build comma-separated & JSON array representations.
+	parts := make([]string, len(priv))
+	for i, b := range priv {
+		parts[i] = strconv.Itoa(int(b))
+	}
+	comma := strings.Join(parts, ",")
+	jsonArr := "[" + comma + "]"
+
+	cases := map[string]string{
+		"base58_64":       base58Encode(priv),
+		"base58_32":       base58Encode(seed),
+		"json_array":      jsonArr,
+		"json_quoted":     `"` + jsonArr + `"`,
+		"comma_separated": comma,
+		"hex_128":         hex.EncodeToString(priv),
+		"hex_64_prefixed": "0x" + hex.EncodeToString(seed),
+	}
+	for name, raw := range cases {
+		parsed, err := parseSolanaPrivateKey(raw)
+		if err != nil {
+			t.Fatalf("%s: unexpected parse error: %v", name, err)
+		}
+		gotPub := base58Encode(parsed.Public().(ed25519.PublicKey))
+		if gotPub != expectedPub {
+			t.Fatalf("%s: pubkey mismatch got=%s want=%s", name, gotPub, expectedPub)
+		}
+	}
+}
+
+func TestSyncWalletBalanceAndLiveUIState(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(bytes.NewReader(bytes.Repeat([]byte{0x33}, 64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mockSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "getBalance" {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"value":1500000000}}`)) // 1.5 SOL
+			return
+		}
+		http.Error(w, "unknown method", http.StatusBadRequest)
+	}))
+	defer mockSrv.Close()
+
+	cfg := &Config{
+		DataDir:             t.TempDir(),
+		Bind:                "127.0.0.1",
+		Port:                0,
+		Mode:                "live",
+		ExecutionMode:       "live",
+		Paper:               false,
+		LiveConfirm:         LiveConfirmPhrase,
+		SolanaRPCURL:        mockSrv.URL + "/rpc",
+		SolanaPrivateKey:    base58Encode(priv),
+		MaxLiveTradeUSD:     2.0,
+		MinSolForGas:        0.02,
+		SlippageBps:         150,
+		TxConfirmTimeoutSec: 15,
+	}
+	crew := NewCrew(cfg)
+	crew.wallet.http = mockSrv.Client()
+	crew.httpClient = mockSrv.Client()
+
+	crew.syncWalletBalanceContext(context.Background())
+	st := crew.StateSnapshot()
+	if !st.WalletSynced {
+		t.Fatalf("expected WalletSynced=true, err=%q", st.WalletBalanceErr)
+	}
+	if st.WalletPubKey != base58Encode(pub) || !st.WalletHasSigner {
+		t.Fatalf("unexpected wallet identity pub=%q hasSigner=%v", st.WalletPubKey, st.WalletHasSigner)
+	}
+	if st.WalletSolBalance != 1.5 {
+		t.Fatalf("expected 1.5 SOL, got %v", st.WalletSolBalance)
+	}
+	if st.WalletBalanceUSD != round2(1.5*st.WalletSolPriceUSD) || st.LiveEquityUSD != st.WalletBalanceUSD {
+		t.Fatalf("expected LiveEquityUSD=%v, got %v", st.WalletBalanceUSD, st.LiveEquityUSD)
+	}
+	if !strings.HasSuffix(st.WalletSyncedAt, " WIB") {
+		t.Fatalf("expected WIB synced timestamp, got %q", st.WalletSyncedAt)
+	}
+
+	server := NewServer(cfg, crew)
+	ui := server.buildUIState(st)
+	if ui["wallet_synced"] != true || ui["wallet_sol_balance"] != 1.5 {
+		t.Fatalf("missing synced wallet fields in buildUIState: %+v", ui)
+	}
+	if sTime, _ := ui["server_time_wib"].(string); !strings.HasSuffix(sTime, " WIB") {
+		t.Fatalf("expected server_time_wib in buildUIState, got %q", sTime)
+	}
+	if logs, ok := ui["logs"].([]map[string]any); ok && len(logs) > 0 {
+		if ts, _ := logs[0]["hhmm"].(string); len(ts) != len("15:04:05") {
+			t.Fatalf("expected full HH:MM:SS log time, got %q", ts)
+		}
+	}
+}
+
+func TestLiveExecutorSizesFromRealWalletBalance(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(bytes.NewReader(bytes.Repeat([]byte{0x55}, 64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ixs := []struct {
+		progIdx byte
+		data    []byte
+	}{
+		{progIdx: 1, data: makeSystemTransferData(5_000_000)},
+		{progIdx: 2, data: []byte{0xe5, 0x17, 0xcb, 0x97}},
+	}
+	swapB64 := base64.StdEncoding.EncodeToString(buildTestSolanaTx(t, true, pub, []string{SystemProgramID, JupiterV6ProgramID}, ixs))
+
+	var sent atomic.Int32
+	mockSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/quote":
+			q := r.URL.Query()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"inputMint":      q.Get("inputMint"),
+				"outputMint":     q.Get("outputMint"),
+				"inAmount":       q.Get("amount"),
+				"outAmount":      "1000000",
+				"priceImpactPct": "0.5",
+			})
+		case "/swap":
+			_ = json.NewEncoder(w).Encode(map[string]any{"swapTransaction": swapB64})
+		case "/rpc":
+			var req struct {
+				Method string `json:"method"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch req.Method {
+			case "getBalance":
+				// 0.10 SOL total -> 0.08 SOL spendable above 0.02 gas reserve (~$12 @ $150/SOL).
+				// 8% of $15 live equity = $1.20 (NOT 8% of $150 paper = $12.00!).
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"value":100000000}}`))
+			case "getTokenAccountsByOwner":
+				bal := uint64(0)
+				if sent.Load() > 0 {
+					bal = 1000000
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": 1,
+					"result": map[string]any{
+						"value": []map[string]any{
+							{"account": map[string]any{"data": map[string]any{"parsed": map[string]any{"info": map[string]any{"tokenAmount": map[string]any{"amount": uintToStr(bal)}}}}}},
+						},
+					},
+				})
+			case "simulateTransaction":
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"value":{"err":null,"logs":[]}}}`))
+			case "sendTransaction":
+				sent.Add(1)
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":"5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW"}`))
+			case "getSignatureStatuses":
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"value":[{"err":null,"confirmationStatus":"confirmed"}]}}`))
+			}
+		}
+	}))
+	defer mockSrv.Close()
+
+	cfg := &Config{
+		DataDir:             t.TempDir(),
+		Mode:                "live",
+		ExecutionMode:       "live",
+		Paper:               false,
+		LiveConfirm:         LiveConfirmPhrase,
+		SolanaRPCURL:        mockSrv.URL + "/rpc",
+		SolanaPrivateKey:    base58Encode(priv),
+		JupiterSwapURL:      mockSrv.URL + "/swap",
+		MaxLiveTradeUSD:     50.0, // High cap so sizing comes from 8% of real wallet equity
+		MinSolForGas:        0.02,
+		SlippageBps:         150,
+		TxConfirmTimeoutSec: 15,
+	}
+	crew := NewCrew(cfg)
+	crew.wallet.http = mockSrv.Client()
+	crew.wallet.jupiterQuoteBase = mockSrv.URL + "/quote"
+	crew.wallet.pollInterval = 5 * time.Millisecond
+	crew.httpClient = mockSrv.Client()
+
+	crew.runExecutor(context.Background(), TokenCandidate{
+		Mint:         UsdcMint,
+		Symbol:       "REALSIZE",
+		PriceUSD:     0.01,
+		LiquidityUSD: 90000,
+		VolumeH1USD:  70000,
+		ChangeH1Pct:  12,
+		Score:        85,
+		DataComplete: true,
+	})
+	st := crew.StateSnapshot()
+	if len(st.OpenPositions) != 1 {
+		t.Fatalf("expected 1 live position, got %d (logs: %+v)", len(st.OpenPositions), st.RecentLogs)
+	}
+	// Real wallet has 0.10 SOL ($15 @ $150/SOL); 8% = $1.20 (well below $12 paper size).
+	if st.OpenPositions[0].SizeUSD >= 5.0 || st.OpenPositions[0].SizeUSD < 1.0 {
+		t.Fatalf("expected live trade sized from real 0.10 SOL wallet (~$1.20), got $%.2f", st.OpenPositions[0].SizeUSD)
 	}
 }
