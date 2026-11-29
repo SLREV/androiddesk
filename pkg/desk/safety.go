@@ -109,12 +109,13 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 	if err != nil {
 		return rugCheckSafety{}, err
 	}
+	setStandardJSONHeaders(req)
 	if httpClient == nil {
 		return rugCheckSafety{}, errors.New("http client unavailable")
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return rugCheckSafety{}, err
+		return rugCheckSafety{}, errors.New(sanitizeNetworkError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

@@ -21,9 +21,13 @@ func (c *Crew) chatCompletionContext(ctx context.Context, systemPrompt, userProm
 	if cfg == nil {
 		return "", errors.New("invalid LLM configuration")
 	}
+	apiKey := cleanAPIKey(cfg.LLMAPIKey)
 	u, err := ValidateHTTPSURL(strings.TrimRight(cfg.LLMBaseURL, "/"))
-	if err != nil || cfg.LLMAPIKey == "" || cfg.LLMModel == "" {
+	if err != nil || apiKey == "" || cfg.LLMModel == "" {
 		return "", errors.New("invalid LLM configuration")
+	}
+	if cfg.LLMProvider == "openai-compatible" && strings.HasPrefix(apiKey, "vck_") && !strings.Contains(strings.ToLower(u.Host), "vercel") {
+		return "", errors.New("konfigurasi tidak cocok: API key Vercel (vck_...) dipakai pada provider OpenAI-Compatible — ubah Provider AI ke Vercel AI Gateway di Pengaturan")
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/chat/completions"
 
@@ -42,28 +46,46 @@ func (c *Crew) chatCompletionContext(ctx context.Context, systemPrompt, userProm
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(data))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+cfg.LLMAPIKey)
 
 	var client http.Client
 	if httpClient != nil {
 		client = *httpClient
+	} else {
+		client = *newMobileHTTPClient(20 * time.Second)
 	}
-	client.Timeout = 12 * time.Second
+	client.Timeout = 20 * time.Second
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
+	var resp *http.Response
+	for attempt := 0; attempt < 2; attempt++ {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(data))
+		if reqErr != nil {
+			return "", reqErr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		setStandardJSONHeaders(req)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+
+		resp, err = client.Do(req)
+		if err == nil {
+			break
+		}
+		if attempt == 0 && isTransientNetworkError(ctx, err) {
+			client.CloseIdleConnections()
+			select {
+			case <-ctx.Done():
+				return "", errors.New(sanitizeNetworkError(ctx.Err()))
+			case <-time.After(250 * time.Millisecond):
+			}
+			continue
+		}
+		return "", errors.New(sanitizeNetworkError(err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("provider HTTP %d", resp.StatusCode)
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		return "", errors.New(formatLLMHTTPError(resp.StatusCode, cfg.LLMProvider, errBody))
 	}
 	var result struct {
 		Choices []struct {
@@ -84,6 +106,87 @@ func (c *Crew) chatCompletionContext(ctx context.Context, systemPrompt, userProm
 		text = string(runes[:300])
 	}
 	return text, nil
+}
+
+func extractProviderErrorDetail(body []byte) (detail, errType string) {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return "", ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "<!doctype") || strings.HasPrefix(lower, "<html") {
+		if strings.Contains(lower, "vercel security checkpoint") || strings.Contains(lower, "vercel") {
+			return "diblokir Vercel Security Checkpoint", "waf_block"
+		}
+		if strings.Contains(lower, "cloudflare") || strings.Contains(lower, "just a moment") {
+			return "diblokir Cloudflare WAF", "waf_block"
+		}
+		return "halaman HTML blokir dari gateway/WAF", "waf_block"
+	}
+	var envelope struct {
+		Error   any    `json:"error"`
+		Message string `json:"message"`
+		Detail  string `json:"detail"`
+	}
+	if json.Unmarshal(body, &envelope) == nil {
+		switch e := envelope.Error.(type) {
+		case map[string]any:
+			if m, ok := e["message"].(string); ok && strings.TrimSpace(m) != "" {
+				detail = strings.TrimSpace(m)
+			}
+			if t, ok := e["type"].(string); ok && strings.TrimSpace(t) != "" {
+				errType = strings.TrimSpace(t)
+			} else if c, ok := e["code"].(string); ok && strings.TrimSpace(c) != "" {
+				errType = strings.TrimSpace(c)
+			}
+		case string:
+			if strings.TrimSpace(e) != "" {
+				detail = strings.TrimSpace(e)
+			}
+		}
+		if detail == "" && strings.TrimSpace(envelope.Message) != "" {
+			detail = strings.TrimSpace(envelope.Message)
+		}
+		if detail == "" && strings.TrimSpace(envelope.Detail) != "" {
+			detail = strings.TrimSpace(envelope.Detail)
+		}
+	}
+	if detail == "" {
+		detail = strings.Join(strings.Fields(trimmed), " ")
+	}
+	detail = truncate(redactSecretsInText(detail), 180)
+	return detail, errType
+}
+
+func formatLLMHTTPError(status int, provider string, body []byte) string {
+	detail, errType := extractProviderErrorDetail(body)
+	base := fmt.Sprintf("provider HTTP %d", status)
+	if detail != "" {
+		if errType != "" && !strings.Contains(strings.ToLower(detail), strings.ToLower(errType)) {
+			base = fmt.Sprintf("provider HTTP %d (%s): %s", status, errType, detail)
+		} else {
+			base = fmt.Sprintf("provider HTTP %d: %s", status, detail)
+		}
+	}
+	lowerDetail := strings.ToLower(detail + " " + errType)
+	switch status {
+	case http.StatusUnauthorized:
+		return base + " — periksa API key di Pengaturan"
+	case http.StatusForbidden:
+		if strings.Contains(lowerDetail, "credit card") || strings.Contains(lowerDetail, "customer_verification_required") || strings.Contains(lowerDetail, "billing") || strings.Contains(lowerDetail, "credits") {
+			return base + " — Vercel AI Gateway butuh kartu kredit/billing aktif (atau pakai OpenAI-Compatible: OpenRouter/Groq/xAI/OpenAI)"
+		}
+		if provider == "vercel" {
+			return base + " — pastikan memakai AI Gateway Key (vck_...) dengan billing/kredit aktif & team sesuai, atau ganti provider ke OpenAI-Compatible (OpenRouter/Groq/xAI/OpenAI)"
+		}
+		return base + " — cek izin API key, saldo/billing provider, atau ganti Base URL/model"
+	case http.StatusNotFound:
+		return base + " — periksa nama model atau Base URL di Pengaturan"
+	case http.StatusTooManyRequests:
+		return base + " — rate limit / kuota API habis"
+	default:
+		return base
+	}
 }
 
 // llmAdvice uses the OpenAI-compatible chat completions API for concise advisory risk commentary.

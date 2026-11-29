@@ -431,9 +431,9 @@ func LoadConfig(envPath string) *Config {
 	// The Vercel preset has a fixed endpoint and a separate credential. This
 	// prevents a leftover xAI key or custom base URL from being reused there.
 	provider := strings.ToLower(getEnv("DESK_LLM_PROVIDER", "openai-compatible"))
-	directLLMKey := strings.TrimSpace(lookup("DESK_LLM_API_KEY"))
-	xaiKey := strings.TrimSpace(lookup("XAI_API_KEY"))
-	aiGatewayKey := strings.TrimSpace(lookup("AI_GATEWAY_API_KEY"))
+	directLLMKey := cleanAPIKey(lookup("DESK_LLM_API_KEY"))
+	xaiKey := cleanAPIKey(lookup("XAI_API_KEY"))
+	aiGatewayKey := cleanAPIKey(lookup("AI_GATEWAY_API_KEY"))
 
 	llmBaseURL := getEnv("DESK_LLM_BASE_URL", "https://api.x.ai/v1")
 	llmModel := getEnv("DESK_LLM_MODEL", getEnv("DESK_GROK_MODEL", "grok-4.7"))

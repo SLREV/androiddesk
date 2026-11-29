@@ -815,3 +815,124 @@ func TestLiveExecutorSizesFromRealWalletBalance(t *testing.T) {
 		t.Fatalf("expected live trade sized from real 0.10 SOL wallet (~$1.20), got $%.2f", st.OpenPositions[0].SizeUSD)
 	}
 }
+
+func TestSanitizeNetworkErrorRedactsRPCAPIKey(t *testing.T) {
+	rawErr := &url.Error{
+		Op:  "Post",
+		URL: "https://mainnet.helius-rpc.com/?api-key=super-secret-helius-key",
+		Err: context.DeadlineExceeded,
+	}
+	sanitized := sanitizeNetworkError(rawErr)
+	if strings.Contains(sanitized, "super-secret-helius-key") {
+		t.Fatalf("API key leaked in sanitized network error: %q", sanitized)
+	}
+	if !strings.Contains(sanitized, "https://mainnet.helius-rpc.com/?<redacted>") {
+		t.Fatalf("expected redacted URL in sanitized error, got %q", sanitized)
+	}
+	if !strings.Contains(strings.ToLower(sanitized), "timeout") {
+		t.Fatalf("expected timeout diagnostic, got %q", sanitized)
+	}
+	if got := cleanAPIKey(`"Bearer vck_test123"`); got != "vck_test123" {
+		t.Fatalf("cleanAPIKey failed: got %q", got)
+	}
+}
+
+func TestRPCRetryAndSecretRedactionOnTimeout(t *testing.T) {
+	var attempts atomic.Int32
+	mockSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") != defaultHTTPUserAgent {
+			t.Errorf("expected User-Agent %q, got %q", defaultHTTPUserAgent, r.Header.Get("User-Agent"))
+		}
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"temporary upstream busy"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"value":750000000}}`)) // 0.75 SOL
+	}))
+	defer mockSrv.Close()
+
+	w := NewWalletClient(&Config{SolanaRPCURL: mockSrv.URL + "/?api-key=secret-helius-retry"})
+	w.httpClient = mockSrv.Client()
+	bal, err := w.GetBalanceSOLContext(context.Background(), SolMint)
+	if err != nil {
+		t.Fatalf("expected retry to succeed, got err: %v", err)
+	}
+	if bal != 0.75 || attempts.Load() != 2 {
+		t.Fatalf("expected 0.75 SOL on attempt 2, got bal=%v attempts=%d", bal, attempts.Load())
+	}
+
+	// Verify timeout errors redact ?api-key=... completely.
+	slowSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer slowSrv.Close()
+
+	slowClient := slowSrv.Client()
+	slowClient.Timeout = 80 * time.Millisecond
+	wSlow := NewWalletClient(&Config{SolanaRPCURL: slowSrv.URL + "/?api-key=secret-timeout-xyz"})
+	wSlow.httpClient = slowClient
+	_, err = wSlow.GetBalanceSOLContext(context.Background(), SolMint)
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+	if strings.Contains(err.Error(), "secret-timeout-xyz") {
+		t.Fatalf("RPC secret leaked on timeout: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), "<redacted>") {
+		t.Fatalf("expected <redacted> in timeout error, got %q", err.Error())
+	}
+}
+
+func TestLLMHTTPError403DetailsAndHeaders(t *testing.T) {
+	var gotUA, gotAccept string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		gotAccept = r.Header.Get("Accept")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"message":"AI Gateway requires a valid credit card on file","type":"customer_verification_required"}}`))
+	}))
+	defer srv.Close()
+
+	cfg := &Config{
+		DataDir:     t.TempDir(),
+		LLMEnabled:  true,
+		LLMProvider: "vercel",
+		LLMBaseURL:  srv.URL + "/v1",
+		LLMModel:    "openai/gpt-4o-mini",
+		LLMAPIKey:   "Bearer vck_test_key",
+	}
+	crew := NewCrew(cfg)
+	crew.httpClient = srv.Client()
+
+	_, _, _, _, err := crew.TestLLMConnectionContext(context.Background())
+	if err == nil {
+		t.Fatal("expected HTTP 403 error")
+	}
+	if gotUA != defaultHTTPUserAgent || gotAccept != "application/json" {
+		t.Fatalf("unexpected headers UA=%q Accept=%q", gotUA, gotAccept)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "provider HTTP 403") || !strings.Contains(msg, "credit card") || !strings.Contains(msg, "kartu kredit") {
+		t.Fatalf("expected detailed 403 error + Indonesian hint, got %q", msg)
+	}
+
+	// Detect Vercel vck_ key accidentally used with openai-compatible provider.
+	mismatchCrew := NewCrew(&Config{
+		DataDir:     t.TempDir(),
+		LLMEnabled:  true,
+		LLMProvider: "openai-compatible",
+		LLMBaseURL:  "https://api.x.ai/v1",
+		LLMModel:    "grok-4.7",
+		LLMAPIKey:   "vck_live_example",
+	})
+	_, _, _, _, err = mismatchCrew.TestLLMConnectionContext(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "konfigurasi tidak cocok") {
+		t.Fatalf("expected provider/key mismatch hint, got %v", err)
+	}
+}

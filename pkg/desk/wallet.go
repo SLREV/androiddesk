@@ -41,14 +41,9 @@ type WalletClient struct {
 // NewWalletClient initializes a WalletClient from Config (loads keypair if SOLANA_PRIVATE_KEY is set).
 func NewWalletClient(cfg *Config) *WalletClient {
 	w := &WalletClient{
-		cfg: cfg,
-		httpClient: &http.Client{
-			Timeout: 15 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-		pubKeyB58: strings.TrimSpace(cfg.SolanaPublicKey),
+		cfg:        cfg,
+		httpClient: newMobileHTTPClient(22 * time.Second),
+		pubKeyB58:  strings.TrimSpace(cfg.SolanaPublicKey),
 	}
 	if cfg.SolanaPrivateKey != "" {
 		if priv, pub, b58, err := parseSolanaPrivateKey(cfg.SolanaPrivateKey); err == nil {
@@ -88,12 +83,7 @@ func (w *WalletClient) client() *http.Client {
 	if w.httpClient != nil {
 		return w.httpClient
 	}
-	return &http.Client{
-		Timeout: 15 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	return newMobileHTTPClient(22 * time.Second)
 }
 
 // SwapResult holds the outcome of a Stage 2 dry-run or Stage 3 live swap.
@@ -425,13 +415,28 @@ func (w *WalletClient) GetJupiterQuoteContext(ctx context.Context, inputMint, ou
 	q.Set("slippageBps", strconv.Itoa(slippage))
 	u.RawQuery = q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, "", err
-	}
-	resp, err := w.client().Do(req)
-	if err != nil {
-		return nil, "", err
+	client := w.client()
+	var resp *http.Response
+	for attempt := 0; attempt < 2; attempt++ {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if reqErr != nil {
+			return nil, "", reqErr
+		}
+		setStandardJSONHeaders(req)
+		resp, err = client.Do(req)
+		if err == nil {
+			break
+		}
+		if attempt == 0 && isTransientNetworkError(ctx, err) {
+			client.CloseIdleConnections()
+			select {
+			case <-ctx.Done():
+				return nil, "", errors.New(sanitizeNetworkError(ctx.Err()))
+			case <-time.After(250 * time.Millisecond):
+			}
+			continue
+		}
+		return nil, "", errors.New(sanitizeNetworkError(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWalletHTTPBytes))
@@ -502,9 +507,10 @@ func (w *WalletClient) BuildJupiterSwapTxContext(ctx context.Context, quoteRespo
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	setStandardJSONHeaders(req)
 	resp, err := w.client().Do(req)
 	if err != nil {
-		return "", err
+		return "", errors.New(sanitizeNetworkError(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWalletHTTPBytes))
@@ -708,9 +714,21 @@ func (w *WalletClient) rpcCall(method string, params any) (json.RawMessage, erro
 	return w.rpcCallContext(context.Background(), method, params)
 }
 
+func isIdempotentRPCMethod(method string) bool {
+	switch method {
+	case "getBalance", "getTokenAccountsByOwner", "getAccountInfo", "getSignatureStatuses", "simulateTransaction", "getLatestBlockhash":
+		return true
+	default:
+		return false
+	}
+}
+
 func (w *WalletClient) rpcCallContext(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	if w.cfg == nil {
 		return nil, errors.New("wallet config missing")
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	u, err := ValidateHTTPSRPCURL(w.cfg.SolanaRPCURL)
 	if err != nil {
@@ -725,21 +743,61 @@ func (w *WalletClient) rpcCallContext(ctx context.Context, method string, params
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(reqBody))
-	if err != nil {
-		return nil, err
+
+	client := w.client()
+	maxAttempts := 1
+	if isIdempotentRPCMethod(method) {
+		maxAttempts = 2
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := w.client().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWalletHTTPBytes))
-	if err != nil {
-		return nil, err
+
+	var resp *http.Response
+	var body []byte
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(reqBody))
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		setStandardJSONHeaders(req)
+
+		resp, err = client.Do(req)
+		if err != nil {
+			if attempt+1 < maxAttempts && isTransientNetworkError(ctx, err) {
+				client.CloseIdleConnections()
+				select {
+				case <-ctx.Done():
+					return nil, errors.New(sanitizeNetworkError(ctx.Err()))
+				case <-time.After(250 * time.Millisecond):
+				}
+				continue
+			}
+			return nil, errors.New(sanitizeNetworkError(err))
+		}
+		body, err = io.ReadAll(io.LimitReader(resp.Body, maxWalletHTTPBytes))
+		_ = resp.Body.Close()
+		if err != nil {
+			if attempt+1 < maxAttempts && isTransientNetworkError(ctx, err) {
+				client.CloseIdleConnections()
+				continue
+			}
+			return nil, errors.New(sanitizeNetworkError(err))
+		}
+		if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) && attempt+1 < maxAttempts {
+			client.CloseIdleConnections()
+			select {
+			case <-ctx.Done():
+				return nil, errors.New(sanitizeNetworkError(ctx.Err()))
+			case <-time.After(250 * time.Millisecond):
+			}
+			continue
+		}
+		break
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail, _ := extractProviderErrorDetail(body)
+		if detail != "" {
+			return nil, fmt.Errorf("rpc HTTP %d: %s", resp.StatusCode, detail)
+		}
 		return nil, fmt.Errorf("rpc HTTP %d", resp.StatusCode)
 	}
 	var envelope struct {
@@ -753,7 +811,7 @@ func (w *WalletClient) rpcCallContext(ctx context.Context, method string, params
 		return nil, fmt.Errorf("rpc decode error: %v", err)
 	}
 	if envelope.Error != nil {
-		return nil, fmt.Errorf("rpc error %d: %s", envelope.Error.Code, envelope.Error.Message)
+		return nil, fmt.Errorf("rpc error %d: %s", envelope.Error.Code, redactSecretsInText(envelope.Error.Message))
 	}
 	return envelope.Result, nil
 }
@@ -767,6 +825,7 @@ func (w *WalletClient) fetchSolPriceUSDContext(ctx context.Context) float64 {
 	if err != nil {
 		return 150.0
 	}
+	setStandardJSONHeaders(req)
 	resp, err := w.client().Do(req)
 	if err == nil {
 		defer resp.Body.Close()
@@ -809,6 +868,7 @@ func (w *WalletClient) fetchSolPriceUSDContext(ctx context.Context) float64 {
 	// Fallback: Jupiter Price API v2 for SOL/USD.
 	jupReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.jup.ag/price/v2?ids="+SolMint, nil)
 	if err == nil {
+		setStandardJSONHeaders(jupReq)
 		jupResp, err := w.client().Do(jupReq)
 		if err == nil {
 			defer jupResp.Body.Close()

@@ -119,15 +119,10 @@ func NewCrew(cfg *Config) *Crew {
 	armed, liveMsg := cfg.IsLiveExecutionArmed()
 	wallet := NewWalletClient(cfg)
 	c := &Crew{
-		cfg:    cfg,
-		wallet: wallet,
-		rng:    rand.New(rand.NewSource(time.Now().UnixNano())),
-		httpClient: &http.Client{
-			Timeout: 8 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+		cfg:         cfg,
+		wallet:      wallet,
+		rng:         rand.New(rand.NewSource(time.Now().UnixNano())),
+		httpClient:  newMobileHTTPClient(15 * time.Second),
 		intervalCh:  make(chan time.Duration, 1),
 		subscribers: make(map[chan []byte]struct{}),
 		state: DeskState{
@@ -906,12 +901,16 @@ func sanitizeLLMError(err error) string {
 	if err == nil {
 		return ""
 	}
-	msg := err.Error()
+	msg := redactSecretsInText(err.Error())
 	switch {
 	case strings.Contains(msg, "invalid LLM configuration"):
 		return "config"
+	case strings.HasPrefix(msg, "konfigurasi tidak cocok:"):
+		return truncate(msg, 180)
 	case strings.HasPrefix(msg, "provider HTTP "):
-		return msg
+		return truncate(msg, 220)
+	case strings.HasPrefix(msg, "timeout koneksi"):
+		return truncate(msg, 180)
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case errors.Is(err, context.Canceled):
@@ -967,6 +966,7 @@ func (c *Crew) fetchDexScreenerLiveContext(ctx context.Context) []TokenCandidate
 	if err != nil {
 		return nil
 	}
+	setStandardJSONHeaders(req)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil
@@ -1022,6 +1022,7 @@ func (c *Crew) fetchPairDetailsContext(ctx context.Context, mint string) (TokenC
 	if err != nil {
 		return TokenCandidate{}, false
 	}
+	setStandardJSONHeaders(req)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return TokenCandidate{}, false
