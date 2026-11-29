@@ -211,6 +211,7 @@ type SettingsSnapshot struct {
 	MaxTop10Pct         float64  `json:"max_top10_pct"`
 	MinLPLockedPct      float64  `json:"min_lp_locked_pct"`
 	MaxChange1hPct      float64  `json:"max_change_1h_pct"`
+	AllowSafeToken2022  bool     `json:"allow_safe_token2022"`
 	IntervalSec         float64  `json:"interval_sec"`
 	LLMEnabled          bool     `json:"llm_enabled"`
 	LLMGate             string   `json:"llm_gate"`
@@ -248,6 +249,7 @@ type SettingsUpdate struct {
 	MaxTop10Pct           *float64 `json:"max_top10_pct,omitempty"`
 	MinLPLockedPct        *float64 `json:"min_lp_locked_pct,omitempty"`
 	MaxChange1hPct        *float64 `json:"max_change_1h_pct,omitempty"`
+	AllowSafeToken2022    *bool    `json:"allow_safe_token2022,omitempty"`
 	IntervalSec           *float64 `json:"interval_sec,omitempty"`
 	LLMEnabled            *bool    `json:"llm_enabled,omitempty"`
 	LLMGate               string   `json:"llm_gate,omitempty"`

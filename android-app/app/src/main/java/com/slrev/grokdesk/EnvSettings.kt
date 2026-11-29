@@ -37,7 +37,8 @@ data class EnvConfig(
     val minLiquidityUsd: String = "40000",
     val maxTop10Pct: String = "25",
     val minLpLockedPct: String = "90",
-    val maxChange1hPct: String = "80"
+    val maxChange1hPct: String = "80",
+    val allowSafeToken2022: Boolean = false
 )
 
 data class EnvFormInput(
@@ -68,7 +69,8 @@ data class EnvFormInput(
     val minLiquidityUsd: String = "40000",
     val maxTop10Pct: String = "25",
     val minLpLockedPct: String = "90",
-    val maxChange1hPct: String = "80"
+    val maxChange1hPct: String = "80",
+    val allowSafeToken2022: Boolean = false
 )
 
 object EnvSettings {
@@ -232,7 +234,8 @@ DESK_LLM_API_KEY=
             minLiquidityUsd = map["DESK_MIN_LIQUIDITY_USD"]?.ifBlank { null } ?: "40000",
             maxTop10Pct = map["DESK_MAX_TOP10_PCT"]?.ifBlank { null } ?: "25",
             minLpLockedPct = map["DESK_MIN_LP_LOCKED_PCT"]?.ifBlank { null } ?: "90",
-            maxChange1hPct = map["DESK_MAX_CHANGE_1H_PCT"]?.ifBlank { null } ?: "80"
+            maxChange1hPct = map["DESK_MAX_CHANGE_1H_PCT"]?.ifBlank { null } ?: "80",
+            allowSafeToken2022 = map["DESK_ALLOW_SAFE_TOKEN2022"]?.trim().equals("true", ignoreCase = true)
         )
     }
 
@@ -459,6 +462,7 @@ DESK_LLM_API_KEY=
         updates["DESK_MAX_TOP10_PCT"] = input.maxTop10Pct.trim()
         updates["DESK_MIN_LP_LOCKED_PCT"] = input.minLpLockedPct.trim()
         updates["DESK_MAX_CHANGE_1H_PCT"] = input.maxChange1hPct.trim()
+        updates["DESK_ALLOW_SAFE_TOKEN2022"] = if (input.allowSafeToken2022) "true" else "false"
 
         return updateRawText(existingText, updates, removals)
     }

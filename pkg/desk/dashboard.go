@@ -550,6 +550,7 @@ func (s *Server) buildSettingsSnapshot() SettingsSnapshot {
 		MaxTop10Pct:         cfg.MaxTop10Pct,
 		MinLPLockedPct:      cfg.MinLPLockedPct,
 		MaxChange1hPct:      cfg.MaxChange1hPct,
+		AllowSafeToken2022:  cfg.AllowSafeToken2022,
 		LiveArmed:           armed,
 		LiveStatus:          liveStatus,
 		EnvWritable:         strings.TrimSpace(cfg.EnvPath) != "",
@@ -916,6 +917,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			updates["DESK_MAX_CHANGE_1H_PCT"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		if req.AllowSafeToken2022 != nil {
+			updates["DESK_ALLOW_SAFE_TOKEN2022"] = strconv.FormatBool(*req.AllowSafeToken2022)
 		}
 
 		if err := UpdateDotEnvFile(cur.EnvPath, updates, removals); err != nil {

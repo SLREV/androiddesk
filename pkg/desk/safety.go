@@ -20,6 +20,18 @@ const (
 	maxRugCheckHTTPBytes   = 8 << 20 // 8 MiB: liquid Solana RugCheck /report JSON often exceeds 1 MiB
 )
 
+// Strictly benign Token-2022 metadata/group extensions. Dangerous extensions
+// (transferHook, permanentDelegate, transferFeeConfig, defaultAccountState,
+// nonTransferable, mintCloseAuthority, confidentialTransfer*, etc.) are always blocked.
+var allowedToken2022Extensions = map[string]bool{
+	"metadataPointer":    true,
+	"tokenMetadata":      true,
+	"groupPointer":       true,
+	"groupMemberPointer": true,
+	"tokenGroup":         true,
+	"tokenGroupMember":   true,
+}
+
 func parseJSONFloat64(raw json.RawMessage) float64 {
 	s := strings.TrimSpace(string(raw))
 	if s == "" || s == "null" {
@@ -49,6 +61,18 @@ func parseJSONString(raw json.RawMessage) string {
 	return ""
 }
 
+func parseJSONBool(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	if s == "true" {
+		return true
+	}
+	var b bool
+	if json.Unmarshal(raw, &b) == nil {
+		return b
+	}
+	return false
+}
+
 type onChainMintInfo struct {
 	MintRevoked   bool
 	FreezeRevoked bool
@@ -65,8 +89,14 @@ type rugCheckSafety struct {
 }
 
 // GetMintSafetyOnChainContext verifies standard SPL Token ownership, mint/freeze authority
-// revocation, and positive supply directly against SOLANA_RPC_URL.
+// revocation, and positive supply directly against SOLANA_RPC_URL (rejects Token-2022 by default).
 func (w *WalletClient) GetMintSafetyOnChainContext(ctx context.Context, mint string) (onChainMintInfo, error) {
+	return w.GetMintSafetyOnChainWithOptsContext(ctx, mint, false)
+}
+
+// GetMintSafetyOnChainWithOptsContext verifies SPL Token (or strictly metadata-only Token-2022
+// when allowSafeToken2022 is true) ownership, mint/freeze revocation, and positive supply on-chain.
+func (w *WalletClient) GetMintSafetyOnChainWithOptsContext(ctx context.Context, mint string, allowSafeToken2022 bool) (onChainMintInfo, error) {
 	if !isValidSolanaMint(mint) {
 		return onChainMintInfo{}, errors.New("invalid mint address")
 	}
@@ -89,6 +119,9 @@ func (w *WalletClient) GetMintSafetyOnChainContext(ctx context.Context, mint str
 						FreezeAuthority *string `json:"freezeAuthority"`
 						Supply          string  `json:"supply"`
 						Decimals        int     `json:"decimals"`
+						Extensions      []struct {
+							Extension string `json:"extension"`
+						} `json:"extensions"`
 					} `json:"info"`
 				} `json:"parsed"`
 			} `json:"data"`
@@ -97,8 +130,23 @@ func (w *WalletClient) GetMintSafetyOnChainContext(ctx context.Context, mint str
 	if err := json.Unmarshal(raw, &res); err != nil || res.Value == nil {
 		return onChainMintInfo{}, errors.New("mint account not found")
 	}
-	// Require classic SPL Token program (rejects Token-2022 transfer-hook / permanent-delegate risks).
-	if res.Value.Owner != TokenProgramID {
+	switch res.Value.Owner {
+	case TokenProgramID:
+		// Classic SPL Token program.
+	case Token2022ProgramID:
+		if !allowSafeToken2022 {
+			return onChainMintInfo{}, errors.New("unsupported token program (Token-2022 — aktifkan di Pengaturan jika ingin cek ekstensi aman)")
+		}
+		for _, ext := range res.Value.Data.Parsed.Info.Extensions {
+			name := strings.TrimSpace(ext.Extension)
+			if name == "" || !allowedToken2022Extensions[name] {
+				if name == "" {
+					name = "unknown"
+				}
+				return onChainMintInfo{}, fmt.Errorf("unsupported token program (Token-2022 unsafe extension: %s)", name)
+			}
+		}
+	default:
 		return onChainMintInfo{}, errors.New("unsupported token program (non-SPL Token)")
 	}
 	if res.Value.Data.Parsed.Type != "mint" {
@@ -180,86 +228,78 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 		return rugCheckSafety{}, fmt.Errorf("rugcheck HTTP %d", resp.StatusCode)
 	}
 
-	var report struct {
-		Rugged         bool            `json:"rugged"`
-		Creator        json.RawMessage `json:"creator"`
-		CreatorBalance json.RawMessage `json:"creatorBalance"`
-		LPLockedPct    json.RawMessage `json:"lpLockedPct"`
-		Token          struct {
-			Supply json.RawMessage `json:"supply"`
-		} `json:"token"`
-		Markets []struct {
-			Pubkey        string `json:"pubkey"`
-			MintLP        string `json:"mintLP"`
-			MintLPAccount string `json:"mintLPAccount"`
-			LiquidityA    string `json:"liquidityA"`
-			LiquidityB    string `json:"liquidityB"`
-			LP            struct {
-				LPLockedPct json.RawMessage `json:"lpLockedPct"`
-				LPBurnedPct json.RawMessage `json:"lpBurnedPct"`
-				LPLockedUSD json.RawMessage `json:"lpLockedUSD"`
-				BaseUSD     json.RawMessage `json:"baseUSD"`
-				QuoteUSD    json.RawMessage `json:"quoteUSD"`
-				// Real RugCheck returns numeric token amounts for base/quote (f64),
-				// while some mocks/legacy payloads send vault addresses as strings.
-				Base  json.RawMessage `json:"base"`
-				Quote json.RawMessage `json:"quote"`
-			} `json:"lp"`
-		} `json:"markets"`
-		TopHolders []struct {
-			Address string          `json:"address"`
-			Owner   string          `json:"owner"`
-			Pct     json.RawMessage `json:"pct"`
-			Insider bool            `json:"insider"`
-		} `json:"topHolders"`
-		KnownAccounts map[string]struct {
-			Name string `json:"name"`
-			Type string `json:"type"`
-		} `json:"knownAccounts"`
-		InsiderNetworks json.RawMessage `json:"insiderNetworks"`
-	}
-
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxRugCheckHTTPBytes)).Decode(&report); err != nil {
+	// Decode dynamically into map[string]json.RawMessage so real RugCheck schema quirks
+	// (e.g. numeric lp.base/quote, object mintLPAccount/liquidityAAccount, null arrays)
+	// can never crash JSON unmarshaling.
+	var rawReport map[string]json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxRugCheckHTTPBytes)).Decode(&rawReport); err != nil {
 		return rugCheckSafety{}, fmt.Errorf("rugcheck decode: %w", err)
 	}
-	if report.Rugged {
+	if parseJSONBool(rawReport["rugged"]) {
 		return rugCheckSafety{Rugged: true}, nil
 	}
-	if len(report.Markets) == 0 || len(report.TopHolders) == 0 {
-		return rugCheckSafety{}, errors.New("incomplete rugcheck market/holder report")
+
+	var markets []map[string]json.RawMessage
+	if len(rawReport["markets"]) > 0 {
+		_ = json.Unmarshal(rawReport["markets"], &markets)
+	}
+	var topHolders []map[string]json.RawMessage
+	if len(rawReport["topHolders"]) > 0 {
+		_ = json.Unmarshal(rawReport["topHolders"], &topHolders)
+	}
+	if len(markets) == 0 {
+		return rugCheckSafety{}, errors.New("incomplete rugcheck market report")
+	}
+	if len(topHolders) == 0 {
+		return rugCheckSafety{}, errors.New("incomplete rugcheck holder report")
 	}
 
-	creatorAddr := parseJSONString(report.Creator)
+	creatorAddr := parseJSONString(rawReport["creator"])
 	excluded := map[string]bool{}
-	maxLPLocked := parseJSONFloat64(report.LPLockedPct)
-	for _, m := range report.Markets {
-		for _, addr := range []string{
-			m.Pubkey, m.MintLP, m.MintLPAccount, m.LiquidityA, m.LiquidityB,
-			parseJSONString(m.LP.Base), parseJSONString(m.LP.Quote),
-		} {
-			if addr != "" {
+	maxLPLocked := parseJSONFloat64(rawReport["lpLockedPct"])
+
+	for _, m := range markets {
+		for _, key := range []string{"pubkey", "mintLP", "liquidityA", "liquidityB"} {
+			if addr := parseJSONString(m[key]); addr != "" {
 				excluded[addr] = true
 			}
 		}
-		if lpPct := parseJSONFloat64(m.LP.LPLockedPct); lpPct > maxLPLocked {
-			maxLPLocked = lpPct
-		}
-		if burnPct := parseJSONFloat64(m.LP.LPBurnedPct); burnPct > maxLPLocked {
-			maxLPLocked = burnPct
-		}
-		totalPoolUSD := parseJSONFloat64(m.LP.BaseUSD) + parseJSONFloat64(m.LP.QuoteUSD)
-		lpLockedUSD := parseJSONFloat64(m.LP.LPLockedUSD)
-		if lpLockedUSD > 0 && totalPoolUSD > 0 {
-			derivedPct := (lpLockedUSD / totalPoolUSD) * 100.0
-			if isFinite(derivedPct) && derivedPct > maxLPLocked {
-				maxLPLocked = derivedPct
+		if len(m["lp"]) > 0 {
+			var lp map[string]json.RawMessage
+			if json.Unmarshal(m["lp"], &lp) == nil {
+				// Real RugCheck sends numeric amounts for base/quote, while legacy mocks send address strings.
+				for _, key := range []string{"base", "quote"} {
+					if addr := parseJSONString(lp[key]); addr != "" {
+						excluded[addr] = true
+					}
+				}
+				if lpPct := parseJSONFloat64(lp["lpLockedPct"]); lpPct > maxLPLocked {
+					maxLPLocked = lpPct
+				}
+				if burnPct := parseJSONFloat64(lp["lpBurnedPct"]); burnPct > maxLPLocked {
+					maxLPLocked = burnPct
+				}
+				totalPoolUSD := parseJSONFloat64(lp["baseUSD"]) + parseJSONFloat64(lp["quoteUSD"])
+				lpLockedUSD := parseJSONFloat64(lp["lpLockedUSD"])
+				if lpLockedUSD > 0 && totalPoolUSD > 0 {
+					derivedPct := (lpLockedUSD / totalPoolUSD) * 100.0
+					if isFinite(derivedPct) && derivedPct > maxLPLocked {
+						maxLPLocked = derivedPct
+					}
+				}
 			}
 		}
 	}
-	for addr, ka := range report.KnownAccounts {
-		t := strings.ToUpper(strings.TrimSpace(ka.Type))
-		if t == "AMM" || t == "LOCKER" || t == "BURN" || t == "POOL" || t == "CREATOR_VAULT" || t == "BONDING_CURVE" {
-			excluded[addr] = true
+
+	if len(rawReport["knownAccounts"]) > 0 {
+		var known map[string]map[string]json.RawMessage
+		if json.Unmarshal(rawReport["knownAccounts"], &known) == nil {
+			for addr, ka := range known {
+				t := strings.ToUpper(parseJSONString(ka["type"]))
+				if t == "AMM" || t == "LOCKER" || t == "BURN" || t == "POOL" || t == "CREATOR_VAULT" || t == "BONDING_CURVE" {
+					excluded[addr] = true
+				}
+			}
 		}
 	}
 
@@ -267,19 +307,22 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 	bundledPct := 0.0
 	devPct := 0.0
 	counted := 0
-	for _, h := range report.TopHolders {
-		pct := parseJSONFloat64(h.Pct)
-		if excluded[h.Address] || excluded[h.Owner] {
+	for _, h := range topHolders {
+		addr := parseJSONString(h["address"])
+		owner := parseJSONString(h["owner"])
+		pct := parseJSONFloat64(h["pct"])
+		insider := parseJSONBool(h["insider"])
+		if excluded[addr] || excluded[owner] {
 			continue
 		}
 		if counted < 10 {
 			top10Pct += pct
 			counted++
 		}
-		if h.Insider {
+		if insider {
 			bundledPct += pct
 		}
-		if creatorAddr != "" && (h.Owner == creatorAddr || h.Address == creatorAddr) && pct > devPct {
+		if creatorAddr != "" && (owner == creatorAddr || addr == creatorAddr) && pct > devPct {
 			devPct = pct
 		}
 	}
@@ -287,13 +330,11 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 		return rugCheckSafety{}, errors.New("no non-AMM holders reported")
 	}
 
-	if len(report.InsiderNetworks) > 0 {
-		var nets []struct {
-			TokenPercentage json.RawMessage `json:"tokenPercentage"`
-		}
-		if json.Unmarshal(report.InsiderNetworks, &nets) == nil {
+	if len(rawReport["insiderNetworks"]) > 0 {
+		var nets []map[string]json.RawMessage
+		if json.Unmarshal(rawReport["insiderNetworks"], &nets) == nil {
 			for _, net := range nets {
-				if p := parseJSONFloat64(net.TokenPercentage); p > bundledPct {
+				if p := parseJSONFloat64(net["tokenPercentage"]); p > bundledPct {
 					bundledPct = p
 				}
 			}
@@ -301,13 +342,16 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 	}
 
 	// Derive dev% from creatorBalance / supply if higher than topHolders figure.
-	creatorBal := parseJSONFloat64(report.CreatorBalance)
+	creatorBal := parseJSONFloat64(rawReport["creatorBalance"])
 	if creatorBal > 0 {
 		var denom float64
 		if supplyRaw != nil && supplyRaw.Sign() > 0 {
 			denom, _ = new(big.Float).SetInt(supplyRaw).Float64()
-		} else {
-			denom = parseJSONFloat64(report.Token.Supply)
+		} else if len(rawReport["token"]) > 0 {
+			var tok map[string]json.RawMessage
+			if json.Unmarshal(rawReport["token"], &tok) == nil {
+				denom = parseJSONFloat64(tok["supply"])
+			}
 		}
 		if denom > 0 {
 			calcDev := (creatorBal / denom) * 100.0
@@ -344,8 +388,10 @@ func (c *Crew) enrichTokenSafetyContext(ctx context.Context, tc *TokenCandidate)
 	c.mu.RLock()
 	wallet := c.wallet
 	rpcURL := ""
+	allowSafeToken2022 := false
 	if c.cfg != nil {
 		rpcURL = c.cfg.SolanaRPCURL
+		allowSafeToken2022 = c.cfg.AllowSafeToken2022
 	}
 	c.mu.RUnlock()
 
@@ -354,7 +400,7 @@ func (c *Crew) enrichTokenSafetyContext(ctx context.Context, tc *TokenCandidate)
 		tc.SafetyErr = err.Error()
 		return err
 	}
-	mintInfo, err := wallet.GetMintSafetyOnChainContext(ctx, tc.Mint)
+	mintInfo, err := wallet.GetMintSafetyOnChainWithOptsContext(ctx, tc.Mint, allowSafeToken2022)
 	if err != nil {
 		tc.SafetyErr = err.Error()
 		return err

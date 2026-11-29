@@ -376,6 +376,10 @@
             <input id="sMaxChg1h" type="number" min="20" max="300" step="10" value="80">
           </div>
         </div>
+        <label class="check-row">
+          <input id="sAllowT22" type="checkbox">
+          <span><strong>Izinkan Token-2022 Aman</strong> (hanya ekstensi metadata; TransferHook, PermanentDelegate &amp; TransferFee tetap diblokir)</span>
+        </label>
       </div>
 
       <div class="tab-panel" id="panel-ai">
@@ -1034,16 +1038,17 @@
     setModalMsg("Preset Vercel AI Gateway dipilih. Isi AI_GATEWAY_API_KEY lalu simpan.", "ok");
   };
 
-  function applyFilterPreset(liq, top10, lp, chg1h, label){
+  function applyFilterPreset(liq, top10, lp, chg1h, allowT22, label){
     $("#sMinLiq").value = liq;
     $("#sMaxTop10").value = top10;
     $("#sMinLP").value = lp;
     $("#sMaxChg1h").value = chg1h;
+    $("#sAllowT22").checked = !!allowT22;
     setModalMsg(`Preset Filter "${label}" diterapkan (Mint/Freeze & RugCheck tetap wajib). Klik Simpan.`, "ok");
   }
-  $("#presetFilterStrict").onclick = ()=> applyFilterPreset(40000, 25, 90, 80, "Ketat");
-  $("#presetFilterBalanced").onclick = ()=> applyFilterPreset(15000, 35, 80, 120, "Seimbang");
-  $("#presetFilterActive").onclick = ()=> applyFilterPreset(10000, 40, 70, 150, "Aktif");
+  $("#presetFilterStrict").onclick = ()=> applyFilterPreset(40000, 25, 90, 80, false, "Ketat");
+  $("#presetFilterBalanced").onclick = ()=> applyFilterPreset(15000, 35, 80, 120, true, "Seimbang");
+  $("#presetFilterActive").onclick = ()=> applyFilterPreset(10000, 40, 70, 150, true, "Aktif");
 
   $("#testLlmBtn").onclick = async ()=>{
     const box = $("#llmDiagBox");
@@ -1116,6 +1121,7 @@
       $("#sMaxTop10").value = s.max_top10_pct ?? 25;
       $("#sMinLP").value = s.min_lp_locked_pct ?? 90;
       $("#sMaxChg1h").value = s.max_change_1h_pct ?? 80;
+      $("#sAllowT22").checked = !!s.allow_safe_token2022;
 
       const box = $("#liveStatusBox");
       box.textContent = (s.live_armed ? "ON-CHAIN LIVE ARMED: " : "LIVE LOCK: ") + (s.live_status || "");
@@ -1184,6 +1190,7 @@
       max_top10_pct: Number($("#sMaxTop10").value),
       min_lp_locked_pct: Number($("#sMinLP").value),
       max_change_1h_pct: Number($("#sMaxChg1h").value),
+      allow_safe_token2022: $("#sAllowT22").checked,
       llm_enabled: $("#sLlmEnabled").checked,
       llm_provider: $("#sProvider").value,
       llm_gate: $("#sLlmGate").value,

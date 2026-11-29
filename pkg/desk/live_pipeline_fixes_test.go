@@ -278,6 +278,8 @@ func TestRugCheckRealWorldNumericLPBaseQuoteAndVaults(t *testing.T) {
 			"markets": [{
 				"pubkey": "PoolMarketAddr111111111111111111111111111",
 				"mintLP": "MintLPAddr1111111111111111111111111111111",
+				"mintLPAccount": {"mintAuthority": null, "supply": "0", "decimals": 6},
+				"liquidityAAccount": {"owner": "VaultOwnerObj111"},
 				"liquidityA": "VaultA11111111111111111111111111111111111",
 				"liquidityB": "VaultB11111111111111111111111111111111111",
 				"lp": {
@@ -422,5 +424,43 @@ func TestConfigurableFilterThresholdsAndGeckoTrending(t *testing.T) {
 	got := crew.discoverLiveCandidatesContext(context.Background(), nil, 10, false)
 	if len(got) != 1 || got[0].Symbol != "POPCAT" || got[0].Source != "geckoterminal" {
 		t.Fatalf("expected only liquid GeckoTerminal candidate POPCAT (dropping $0 ghost pair), got %+v", got)
+	}
+}
+
+func TestToken2022SafeExtensionInspection(t *testing.T) {
+	var extJSON atomic.Value
+	extJSON.Store(`[{"extension":"metadataPointer","state":{}},{"extension":"tokenMetadata","state":{}}]`)
+
+	rpcSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		exts := extJSON.Load().(string)
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"value":{"owner":"` + Token2022ProgramID + `","data":{"program":"spl-token-2022","parsed":{"type":"mint","info":{"mintAuthority":null,"freezeAuthority":null,"supply":"1000000000000","decimals":6,"extensions":` + exts + `}}}}}}`))
+	}))
+	defer rpcSrv.Close()
+
+	wallet := NewWalletClient(&Config{SolanaRPCURL: rpcSrv.URL})
+	wallet.httpClient = rpcSrv.Client()
+
+	// Default strict mode (allowSafeToken2022=false) must reject Token-2022.
+	if _, err := wallet.GetMintSafetyOnChainWithOptsContext(context.Background(), UsdcMint, false); err == nil {
+		t.Fatal("expected Token-2022 to be rejected when allowSafeToken2022=false")
+	}
+
+	// Metadata-only Token-2022 must pass when allowSafeToken2022=true.
+	info, err := wallet.GetMintSafetyOnChainWithOptsContext(context.Background(), UsdcMint, true)
+	if err != nil {
+		t.Fatalf("expected metadata-only Token-2022 to pass when enabled, got: %v", err)
+	}
+	if !info.MintRevoked || !info.FreezeRevoked {
+		t.Fatalf("expected revoked authorities, got %+v", info)
+	}
+
+	// Dangerous extensions must ALWAYS fail closed even when allowSafeToken2022=true.
+	for _, bad := range []string{"transferHook", "permanentDelegate", "transferFeeConfig", "nonTransferable"} {
+		extJSON.Store(`[{"extension":"metadataPointer"},{"extension":"` + bad + `"}]`)
+		_, err := wallet.GetMintSafetyOnChainWithOptsContext(context.Background(), UsdcMint, true)
+		if err == nil || !strings.Contains(err.Error(), bad) {
+			t.Fatalf("expected dangerous Token-2022 extension %s to fail closed, got err=%v", bad, err)
+		}
 	}
 }

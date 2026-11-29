@@ -114,6 +114,7 @@ type Config struct {
 	MaxTop10Pct         float64
 	MinLPLockedPct      float64
 	MaxChange1hPct      float64
+	AllowSafeToken2022  bool
 }
 
 // ValidateHTTPSURL enforces an HTTPS endpoint with a non-empty host and no credentials, query, or fragment.
@@ -547,6 +548,7 @@ func LoadConfig(envPath string) *Config {
 	} else if maxChange1hPct > MaxAllowedChange1hPct {
 		maxChange1hPct = MaxAllowedChange1hPct
 	}
+	allowSafeToken2022 := strings.EqualFold(strings.TrimSpace(os.Getenv("DESK_ALLOW_SAFE_TOKEN2022")), "true")
 
 	llmGate := strings.ToLower(strings.TrimSpace(getEnv("DESK_LLM_GATE", "advisory")))
 	if llmGate != "veto" {
@@ -605,6 +607,7 @@ func LoadConfig(envPath string) *Config {
 		MaxTop10Pct:         maxTop10Pct,
 		MinLPLockedPct:      minLPLockedPct,
 		MaxChange1hPct:      maxChange1hPct,
+		AllowSafeToken2022:  allowSafeToken2022,
 	}
 	if cfg.Mode != "live" {
 		cfg.Mode = "demo"

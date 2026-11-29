@@ -529,6 +529,12 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(maxChg1hInput)
 
+        val allowT22Check = CheckBox(this).apply {
+            text = "Izinkan Token-2022 Aman (hanya metadata; blokir TransferHook / PermanentDelegate / TransferFee)"
+            isChecked = parsed.allowSafeToken2022
+        }
+        container.addView(allowT22Check)
+
         val filterPresetRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(4), 0, dp(4))
@@ -542,6 +548,7 @@ class MainActivity : AppCompatActivity() {
                 maxTop10Input.setText("25")
                 minLpInput.setText("90")
                 maxChg1hInput.setText("80")
+                allowT22Check.isChecked = false
             }
         }, eqBtnParams())
         filterPresetRow.addView(Button(this).apply {
@@ -552,6 +559,7 @@ class MainActivity : AppCompatActivity() {
                 maxTop10Input.setText("35")
                 minLpInput.setText("80")
                 maxChg1hInput.setText("120")
+                allowT22Check.isChecked = true
             }
         }, eqBtnParams())
         filterPresetRow.addView(Button(this).apply {
@@ -562,6 +570,7 @@ class MainActivity : AppCompatActivity() {
                 maxTop10Input.setText("40")
                 minLpInput.setText("70")
                 maxChg1hInput.setText("150")
+                allowT22Check.isChecked = true
             }
         }, eqBtnParams())
         container.addView(filterPresetRow)
@@ -794,7 +803,8 @@ class MainActivity : AppCompatActivity() {
                     minLiquidityUsd = minLiqInput.text.toString(),
                     maxTop10Pct = maxTop10Input.text.toString(),
                     minLpLockedPct = minLpInput.text.toString(),
-                    maxChange1hPct = maxChg1hInput.text.toString()
+                    maxChange1hPct = maxChg1hInput.text.toString(),
+                    allowSafeToken2022 = allowT22Check.isChecked
                 )
                 val validationError = EnvSettings.validate(form)
                 if (validationError != null) {
