@@ -494,6 +494,78 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(rugCheckInput)
 
+        // --- Section 1b: Filter Scout (Batas Aman) ---
+        container.addView(sectionHeader("Filter Scout & Keamanan (Batas Aman)"))
+        container.addView(TextView(this).apply {
+            text = "Mint/Freeze revoked, Dev <=3%, Bundled <=10% & verifikasi RPC/RugCheck tetap WAJIB."
+            textSize = 11.5f
+        })
+
+        container.addView(fieldLabel("Min Likuiditas USD (5000–500000)"))
+        val minLiqInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(parsed.minLiquidityUsd)
+        }
+        container.addView(minLiqInput)
+
+        container.addView(fieldLabel("Maks Top 10 Holder % (10–50)"))
+        val maxTop10Input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(parsed.maxTop10Pct)
+        }
+        container.addView(maxTop10Input)
+
+        container.addView(fieldLabel("Min LP Locked/Burned % (50–100)"))
+        val minLpInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(parsed.minLpLockedPct)
+        }
+        container.addView(minLpInput)
+
+        container.addView(fieldLabel("Maks Pump 1 Jam % (20–300)"))
+        val maxChg1hInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(parsed.maxChange1hPct)
+        }
+        container.addView(maxChg1hInput)
+
+        val filterPresetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        fun eqBtnParams() = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        filterPresetRow.addView(Button(this).apply {
+            text = "Ketat (\$40k)"
+            isAllCaps = false
+            setOnClickListener {
+                minLiqInput.setText("40000")
+                maxTop10Input.setText("25")
+                minLpInput.setText("90")
+                maxChg1hInput.setText("80")
+            }
+        }, eqBtnParams())
+        filterPresetRow.addView(Button(this).apply {
+            text = "Seimbang (\$15k)"
+            isAllCaps = false
+            setOnClickListener {
+                minLiqInput.setText("15000")
+                maxTop10Input.setText("35")
+                minLpInput.setText("80")
+                maxChg1hInput.setText("120")
+            }
+        }, eqBtnParams())
+        filterPresetRow.addView(Button(this).apply {
+            text = "Aktif (\$10k)"
+            isAllCaps = false
+            setOnClickListener {
+                minLiqInput.setText("10000")
+                maxTop10Input.setText("40")
+                minLpInput.setText("70")
+                maxChg1hInput.setText("150")
+            }
+        }, eqBtnParams())
+        container.addView(filterPresetRow)
+
         // --- Section 2: API LLM ---
         container.addView(sectionHeader("2. API LLM (Risk Gate)"))
 
@@ -718,7 +790,11 @@ class MainActivity : AppCompatActivity() {
                     txConfirmTimeoutSec = confirmTimeoutInput.text.toString(),
                     maxPriceImpactPct = maxImpactInput.text.toString(),
                     rugCheckBaseUrl = rugCheckInput.text.toString(),
-                    jupiterApiKey = buildSecretChange(jupKeyInput.text.toString(), clearJupKeyCheck.isChecked)
+                    jupiterApiKey = buildSecretChange(jupKeyInput.text.toString(), clearJupKeyCheck.isChecked),
+                    minLiquidityUsd = minLiqInput.text.toString(),
+                    maxTop10Pct = maxTop10Input.text.toString(),
+                    minLpLockedPct = minLpInput.text.toString(),
+                    maxChange1hPct = maxChg1hInput.text.toString()
                 )
                 val validationError = EnvSettings.validate(form)
                 if (validationError != null) {

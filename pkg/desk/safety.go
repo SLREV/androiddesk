@@ -37,6 +37,18 @@ func parseJSONFloat64(raw json.RawMessage) float64 {
 	return 0
 }
 
+func parseJSONString(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if len(s) < 2 || s[0] != '"' {
+		return ""
+	}
+	var out string
+	if json.Unmarshal(raw, &out) == nil {
+		return strings.TrimSpace(out)
+	}
+	return ""
+}
+
 type onChainMintInfo struct {
 	MintRevoked   bool
 	FreezeRevoked bool
@@ -170,38 +182,41 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 
 	var report struct {
 		Rugged         bool            `json:"rugged"`
-		Creator        string          `json:"creator"`
+		Creator        json.RawMessage `json:"creator"`
 		CreatorBalance json.RawMessage `json:"creatorBalance"`
-		LPLockedPct    float64         `json:"lpLockedPct"`
+		LPLockedPct    json.RawMessage `json:"lpLockedPct"`
 		Token          struct {
 			Supply json.RawMessage `json:"supply"`
 		} `json:"token"`
 		Markets []struct {
-			Pubkey string `json:"pubkey"`
-			MintLP string `json:"mintLP"`
-			LP     struct {
-				LPLockedPct float64 `json:"lpLockedPct"`
-				LPBurnedPct float64 `json:"lpBurnedPct"`
-				LPLockedUSD float64 `json:"lpLockedUSD"`
-				BaseUSD     float64 `json:"baseUSD"`
-				QuoteUSD    float64 `json:"quoteUSD"`
-				Base        string  `json:"base"`
-				Quote       string  `json:"quote"`
+			Pubkey        string `json:"pubkey"`
+			MintLP        string `json:"mintLP"`
+			MintLPAccount string `json:"mintLPAccount"`
+			LiquidityA    string `json:"liquidityA"`
+			LiquidityB    string `json:"liquidityB"`
+			LP            struct {
+				LPLockedPct json.RawMessage `json:"lpLockedPct"`
+				LPBurnedPct json.RawMessage `json:"lpBurnedPct"`
+				LPLockedUSD json.RawMessage `json:"lpLockedUSD"`
+				BaseUSD     json.RawMessage `json:"baseUSD"`
+				QuoteUSD    json.RawMessage `json:"quoteUSD"`
+				// Real RugCheck returns numeric token amounts for base/quote (f64),
+				// while some mocks/legacy payloads send vault addresses as strings.
+				Base  json.RawMessage `json:"base"`
+				Quote json.RawMessage `json:"quote"`
 			} `json:"lp"`
 		} `json:"markets"`
 		TopHolders []struct {
-			Address string  `json:"address"`
-			Owner   string  `json:"owner"`
-			Pct     float64 `json:"pct"`
-			Insider bool    `json:"insider"`
+			Address string          `json:"address"`
+			Owner   string          `json:"owner"`
+			Pct     json.RawMessage `json:"pct"`
+			Insider bool            `json:"insider"`
 		} `json:"topHolders"`
 		KnownAccounts map[string]struct {
 			Name string `json:"name"`
 			Type string `json:"type"`
 		} `json:"knownAccounts"`
-		InsiderNetworks []struct {
-			TokenPercentage float64 `json:"tokenPercentage"`
-		} `json:"insiderNetworks"`
+		InsiderNetworks json.RawMessage `json:"insiderNetworks"`
 	}
 
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxRugCheckHTTPBytes)).Decode(&report); err != nil {
@@ -214,33 +229,28 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 		return rugCheckSafety{}, errors.New("incomplete rugcheck market/holder report")
 	}
 
+	creatorAddr := parseJSONString(report.Creator)
 	excluded := map[string]bool{}
-	maxLPLocked := 0.0
-	if isFinite(report.LPLockedPct) && report.LPLockedPct > maxLPLocked {
-		maxLPLocked = report.LPLockedPct
-	}
+	maxLPLocked := parseJSONFloat64(report.LPLockedPct)
 	for _, m := range report.Markets {
-		if m.Pubkey != "" {
-			excluded[m.Pubkey] = true
+		for _, addr := range []string{
+			m.Pubkey, m.MintLP, m.MintLPAccount, m.LiquidityA, m.LiquidityB,
+			parseJSONString(m.LP.Base), parseJSONString(m.LP.Quote),
+		} {
+			if addr != "" {
+				excluded[addr] = true
+			}
 		}
-		if m.MintLP != "" {
-			excluded[m.MintLP] = true
+		if lpPct := parseJSONFloat64(m.LP.LPLockedPct); lpPct > maxLPLocked {
+			maxLPLocked = lpPct
 		}
-		if m.LP.Base != "" {
-			excluded[m.LP.Base] = true
+		if burnPct := parseJSONFloat64(m.LP.LPBurnedPct); burnPct > maxLPLocked {
+			maxLPLocked = burnPct
 		}
-		if m.LP.Quote != "" {
-			excluded[m.LP.Quote] = true
-		}
-		if isFinite(m.LP.LPLockedPct) && m.LP.LPLockedPct > maxLPLocked {
-			maxLPLocked = m.LP.LPLockedPct
-		}
-		if isFinite(m.LP.LPBurnedPct) && m.LP.LPBurnedPct > maxLPLocked {
-			maxLPLocked = m.LP.LPBurnedPct
-		}
-		totalPoolUSD := m.LP.BaseUSD + m.LP.QuoteUSD
-		if isFinite(m.LP.LPLockedUSD) && m.LP.LPLockedUSD > 0 && isFinite(totalPoolUSD) && totalPoolUSD > 0 {
-			derivedPct := (m.LP.LPLockedUSD / totalPoolUSD) * 100.0
+		totalPoolUSD := parseJSONFloat64(m.LP.BaseUSD) + parseJSONFloat64(m.LP.QuoteUSD)
+		lpLockedUSD := parseJSONFloat64(m.LP.LPLockedUSD)
+		if lpLockedUSD > 0 && totalPoolUSD > 0 {
+			derivedPct := (lpLockedUSD / totalPoolUSD) * 100.0
 			if isFinite(derivedPct) && derivedPct > maxLPLocked {
 				maxLPLocked = derivedPct
 			}
@@ -258,30 +268,35 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 	devPct := 0.0
 	counted := 0
 	for _, h := range report.TopHolders {
-		if !isFinite(h.Pct) || h.Pct < 0 {
-			continue
-		}
+		pct := parseJSONFloat64(h.Pct)
 		if excluded[h.Address] || excluded[h.Owner] {
 			continue
 		}
 		if counted < 10 {
-			top10Pct += h.Pct
+			top10Pct += pct
 			counted++
 		}
 		if h.Insider {
-			bundledPct += h.Pct
+			bundledPct += pct
 		}
-		if report.Creator != "" && (h.Owner == report.Creator || h.Address == report.Creator) && h.Pct > devPct {
-			devPct = h.Pct
+		if creatorAddr != "" && (h.Owner == creatorAddr || h.Address == creatorAddr) && pct > devPct {
+			devPct = pct
 		}
 	}
 	if counted == 0 {
 		return rugCheckSafety{}, errors.New("no non-AMM holders reported")
 	}
 
-	for _, net := range report.InsiderNetworks {
-		if isFinite(net.TokenPercentage) && net.TokenPercentage > bundledPct {
-			bundledPct = net.TokenPercentage
+	if len(report.InsiderNetworks) > 0 {
+		var nets []struct {
+			TokenPercentage json.RawMessage `json:"tokenPercentage"`
+		}
+		if json.Unmarshal(report.InsiderNetworks, &nets) == nil {
+			for _, net := range nets {
+				if p := parseJSONFloat64(net.TokenPercentage); p > bundledPct {
+					bundledPct = p
+				}
+			}
 		}
 	}
 
@@ -302,9 +317,16 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 		}
 	}
 
+	minLP := MinLPLockedSafePct
+	c.mu.RLock()
+	if c.cfg != nil && isFinite(c.cfg.MinLPLockedPct) && c.cfg.MinLPLockedPct >= MinAllowedLPLockedPct {
+		minLP = c.cfg.MinLPLockedPct
+	}
+	c.mu.RUnlock()
+
 	return rugCheckSafety{
 		Rugged:     false,
-		LPSafe:     maxLPLocked >= MinLPLockedSafePct,
+		LPSafe:     maxLPLocked >= minLP,
 		Top10Pct:   round2(top10Pct),
 		DevPct:     round2(devPct),
 		BundledPct: round2(bundledPct),
@@ -318,6 +340,7 @@ func (c *Crew) enrichTokenSafetyContext(ctx context.Context, tc *TokenCandidate)
 		return errors.New("nil candidate")
 	}
 	tc.DataComplete = false
+	tc.SafetyErr = ""
 	c.mu.RLock()
 	wallet := c.wallet
 	rpcURL := ""
@@ -327,18 +350,24 @@ func (c *Crew) enrichTokenSafetyContext(ctx context.Context, tc *TokenCandidate)
 	c.mu.RUnlock()
 
 	if wallet == nil || strings.TrimSpace(rpcURL) == "" {
-		return errors.New("SOLANA_RPC_URL belum diset")
+		err := errors.New("SOLANA_RPC_URL belum diset")
+		tc.SafetyErr = err.Error()
+		return err
 	}
 	mintInfo, err := wallet.GetMintSafetyOnChainContext(ctx, tc.Mint)
 	if err != nil {
+		tc.SafetyErr = err.Error()
 		return err
 	}
 	rug, err := c.fetchRugCheckReportContext(ctx, tc.Mint, mintInfo.SupplyRaw)
 	if err != nil {
+		tc.SafetyErr = err.Error()
 		return err
 	}
 	if rug.Rugged {
-		return errors.New("token ditandai rugged oleh RugCheck")
+		err := errors.New("token ditandai rugged oleh RugCheck")
+		tc.SafetyErr = err.Error()
+		return err
 	}
 
 	tc.MintRevoked = mintInfo.MintRevoked
@@ -348,5 +377,6 @@ func (c *Crew) enrichTokenSafetyContext(ctx context.Context, tc *TokenCandidate)
 	tc.DevPct = rug.DevPct
 	tc.BundledPct = rug.BundledPct
 	tc.DataComplete = true
+	tc.SafetyErr = ""
 	return nil
 }

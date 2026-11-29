@@ -348,6 +348,34 @@
             <input id="sRugCheck" class="mono" type="text" placeholder="https://api.rugcheck.xyz">
           </div>
         </div>
+        <div class="preset-bar">
+          <span class="muted">Filter Scout (keamanan inti tetap wajib):</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn sm" type="button" id="presetFilterStrict">Ketat ($40k)</button>
+            <button class="btn sm pri" type="button" id="presetFilterBalanced">Seimbang ($15k)</button>
+            <button class="btn sm" type="button" id="presetFilterActive">Aktif ($10k)</button>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sMinLiq">Min Likuiditas USD ($5k–$500k)</label>
+            <input id="sMinLiq" type="number" min="5000" max="500000" step="1000" value="40000">
+          </div>
+          <div class="field">
+            <label for="sMaxTop10">Maks Top 10 Holder (10–50%)</label>
+            <input id="sMaxTop10" type="number" min="10" max="50" step="1" value="25">
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sMinLP">Min LP Locked/Burned (50–100%)</label>
+            <input id="sMinLP" type="number" min="50" max="100" step="5" value="90">
+          </div>
+          <div class="field">
+            <label for="sMaxChg1h">Maks Pump 1 Jam (20–300%)</label>
+            <input id="sMaxChg1h" type="number" min="20" max="300" step="10" value="80">
+          </div>
+        </div>
       </div>
 
       <div class="tab-panel" id="panel-ai">
@@ -1006,6 +1034,17 @@
     setModalMsg("Preset Vercel AI Gateway dipilih. Isi AI_GATEWAY_API_KEY lalu simpan.", "ok");
   };
 
+  function applyFilterPreset(liq, top10, lp, chg1h, label){
+    $("#sMinLiq").value = liq;
+    $("#sMaxTop10").value = top10;
+    $("#sMinLP").value = lp;
+    $("#sMaxChg1h").value = chg1h;
+    setModalMsg(`Preset Filter "${label}" diterapkan (Mint/Freeze & RugCheck tetap wajib). Klik Simpan.`, "ok");
+  }
+  $("#presetFilterStrict").onclick = ()=> applyFilterPreset(40000, 25, 90, 80, "Ketat");
+  $("#presetFilterBalanced").onclick = ()=> applyFilterPreset(15000, 35, 80, 120, "Seimbang");
+  $("#presetFilterActive").onclick = ()=> applyFilterPreset(10000, 40, 70, 150, "Aktif");
+
   $("#testLlmBtn").onclick = async ()=>{
     const box = $("#llmDiagBox");
     box.className = "diag-box show";
@@ -1073,6 +1112,10 @@
       $("#sConfirmSec").value = s.tx_confirm_timeout_sec ?? 45;
       $("#sMaxImpact").value = s.max_price_impact_pct ?? 5;
       $("#sRugCheck").value = s.rugcheck_base_url || "https://api.rugcheck.xyz";
+      $("#sMinLiq").value = s.min_liquidity_usd ?? 40000;
+      $("#sMaxTop10").value = s.max_top10_pct ?? 25;
+      $("#sMinLP").value = s.min_lp_locked_pct ?? 90;
+      $("#sMaxChg1h").value = s.max_change_1h_pct ?? 80;
 
       const box = $("#liveStatusBox");
       box.textContent = (s.live_armed ? "ON-CHAIN LIVE ARMED: " : "LIVE LOCK: ") + (s.live_status || "");
@@ -1137,6 +1180,10 @@
       tx_confirm_timeout_sec: Math.round(Number($("#sConfirmSec").value)),
       max_price_impact_pct: Number($("#sMaxImpact").value),
       rugcheck_base_url: $("#sRugCheck").value.trim(),
+      min_liquidity_usd: Number($("#sMinLiq").value),
+      max_top10_pct: Number($("#sMaxTop10").value),
+      min_lp_locked_pct: Number($("#sMinLP").value),
+      max_change_1h_pct: Number($("#sMaxChg1h").value),
       llm_enabled: $("#sLlmEnabled").checked,
       llm_provider: $("#sProvider").value,
       llm_gate: $("#sLlmGate").value,

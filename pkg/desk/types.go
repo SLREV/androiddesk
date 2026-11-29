@@ -206,6 +206,10 @@ type SettingsSnapshot struct {
 	TxConfirmTimeoutSec int      `json:"tx_confirm_timeout_sec"`
 	MaxPriceImpactPct   float64  `json:"max_price_impact_pct"`
 	RugCheckBaseURL     string   `json:"rugcheck_base_url"`
+	MinLiquidityUSD     float64  `json:"min_liquidity_usd"`
+	MaxTop10Pct         float64  `json:"max_top10_pct"`
+	MinLPLockedPct      float64  `json:"min_lp_locked_pct"`
+	MaxChange1hPct      float64  `json:"max_change_1h_pct"`
 	IntervalSec         float64  `json:"interval_sec"`
 	LLMEnabled          bool     `json:"llm_enabled"`
 	LLMGate             string   `json:"llm_gate"`
