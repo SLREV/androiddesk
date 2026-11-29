@@ -675,7 +675,7 @@ func TestSyncWalletBalanceAndLiveUIState(t *testing.T) {
 		TxConfirmTimeoutSec: 15,
 	}
 	crew := NewCrew(cfg)
-	crew.wallet.http = mockSrv.Client()
+	crew.wallet.httpClient = mockSrv.Client()
 	crew.httpClient = mockSrv.Client()
 
 	crew.syncWalletBalanceContext(context.Background())
@@ -788,10 +788,11 @@ func TestLiveExecutorSizesFromRealWalletBalance(t *testing.T) {
 		MinSolForGas:        0.02,
 		SlippageBps:         150,
 		TxConfirmTimeoutSec: 15,
+		MaxPriceImpactPct:   5.0,
 	}
 	crew := NewCrew(cfg)
-	crew.wallet.http = mockSrv.Client()
-	crew.wallet.jupiterQuoteBase = mockSrv.URL + "/quote"
+	crew.wallet.httpClient = mockSrv.Client()
+	crew.wallet.quoteURL = mockSrv.URL + "/quote"
 	crew.wallet.pollInterval = 5 * time.Millisecond
 	crew.httpClient = mockSrv.Client()
 
