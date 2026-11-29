@@ -4,17 +4,38 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const (
 	DefaultRugCheckBaseURL = "https://api.rugcheck.xyz"
 	MinLPLockedSafePct     = 90.0
+	maxRugCheckHTTPBytes   = 8 << 20 // 8 MiB: liquid Solana RugCheck /report JSON often exceeds 1 MiB
 )
+
+func parseJSONFloat64(raw json.RawMessage) float64 {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return 0
+	}
+	s = strings.Trim(s, `"`)
+	if v, err := strconv.ParseFloat(s, 64); err == nil && isFinite(v) && v >= 0 {
+		return v
+	}
+	if bf, _, err := big.ParseFloat(s, 10, 128, big.ToNearestEven); err == nil {
+		if v, _ := bf.Float64(); isFinite(v) && v >= 0 {
+			return v
+		}
+	}
+	return 0
+}
 
 type onChainMintInfo struct {
 	MintRevoked   bool
@@ -105,35 +126,65 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 		u.Path = basePath + "/" + url.PathEscape(mint) + "/report"
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return rugCheckSafety{}, err
-	}
-	setStandardJSONHeaders(req)
 	if httpClient == nil {
 		return rugCheckSafety{}, errors.New("http client unavailable")
 	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
+	var resp *http.Response
+	for attempt := 0; attempt < 2; attempt++ {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if reqErr != nil {
+			return rugCheckSafety{}, reqErr
+		}
+		setStandardJSONHeaders(req)
+		resp, err = httpClient.Do(req)
+		if err == nil {
+			if resp.StatusCode >= 500 && attempt == 0 {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				resp.Body.Close()
+				select {
+				case <-ctx.Done():
+					return rugCheckSafety{}, errors.New(sanitizeNetworkError(ctx.Err()))
+				case <-time.After(300 * time.Millisecond):
+				}
+				continue
+			}
+			break
+		}
+		if attempt == 0 && isTransientNetworkError(ctx, err) {
+			select {
+			case <-ctx.Done():
+				return rugCheckSafety{}, errors.New(sanitizeNetworkError(ctx.Err()))
+			case <-time.After(300 * time.Millisecond):
+			}
+			continue
+		}
 		return rugCheckSafety{}, errors.New(sanitizeNetworkError(err))
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return rugCheckSafety{}, errors.New("rugcheck HTTP 429 (rate limit)")
+	}
 	if resp.StatusCode != http.StatusOK {
-		return rugCheckSafety{}, errors.New("rugcheck unavailable")
+		return rugCheckSafety{}, fmt.Errorf("rugcheck HTTP %d", resp.StatusCode)
 	}
 
 	var report struct {
-		Rugged         bool   `json:"rugged"`
-		Creator        string `json:"creator"`
-		CreatorBalance uint64 `json:"creatorBalance"`
+		Rugged         bool            `json:"rugged"`
+		Creator        string          `json:"creator"`
+		CreatorBalance json.RawMessage `json:"creatorBalance"`
+		LPLockedPct    float64         `json:"lpLockedPct"`
 		Token          struct {
-			Supply uint64 `json:"supply"`
+			Supply json.RawMessage `json:"supply"`
 		} `json:"token"`
 		Markets []struct {
 			Pubkey string `json:"pubkey"`
+			MintLP string `json:"mintLP"`
 			LP     struct {
 				LPLockedPct float64 `json:"lpLockedPct"`
 				LPBurnedPct float64 `json:"lpBurnedPct"`
+				LPLockedUSD float64 `json:"lpLockedUSD"`
+				BaseUSD     float64 `json:"baseUSD"`
+				QuoteUSD    float64 `json:"quoteUSD"`
 				Base        string  `json:"base"`
 				Quote       string  `json:"quote"`
 			} `json:"lp"`
@@ -153,8 +204,8 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 		} `json:"insiderNetworks"`
 	}
 
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxDexHTTPBytes)).Decode(&report); err != nil {
-		return rugCheckSafety{}, err
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxRugCheckHTTPBytes)).Decode(&report); err != nil {
+		return rugCheckSafety{}, fmt.Errorf("rugcheck decode: %w", err)
 	}
 	if report.Rugged {
 		return rugCheckSafety{Rugged: true}, nil
@@ -165,9 +216,15 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 
 	excluded := map[string]bool{}
 	maxLPLocked := 0.0
+	if isFinite(report.LPLockedPct) && report.LPLockedPct > maxLPLocked {
+		maxLPLocked = report.LPLockedPct
+	}
 	for _, m := range report.Markets {
 		if m.Pubkey != "" {
 			excluded[m.Pubkey] = true
+		}
+		if m.MintLP != "" {
+			excluded[m.MintLP] = true
 		}
 		if m.LP.Base != "" {
 			excluded[m.LP.Base] = true
@@ -181,10 +238,17 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 		if isFinite(m.LP.LPBurnedPct) && m.LP.LPBurnedPct > maxLPLocked {
 			maxLPLocked = m.LP.LPBurnedPct
 		}
+		totalPoolUSD := m.LP.BaseUSD + m.LP.QuoteUSD
+		if isFinite(m.LP.LPLockedUSD) && m.LP.LPLockedUSD > 0 && isFinite(totalPoolUSD) && totalPoolUSD > 0 {
+			derivedPct := (m.LP.LPLockedUSD / totalPoolUSD) * 100.0
+			if isFinite(derivedPct) && derivedPct > maxLPLocked {
+				maxLPLocked = derivedPct
+			}
+		}
 	}
 	for addr, ka := range report.KnownAccounts {
 		t := strings.ToUpper(strings.TrimSpace(ka.Type))
-		if t == "AMM" || t == "LOCKER" || t == "BURN" {
+		if t == "AMM" || t == "LOCKER" || t == "BURN" || t == "POOL" || t == "CREATOR_VAULT" || t == "BONDING_CURVE" {
 			excluded[addr] = true
 		}
 	}
@@ -222,15 +286,16 @@ func (c *Crew) fetchRugCheckReportContext(ctx context.Context, mint string, supp
 	}
 
 	// Derive dev% from creatorBalance / supply if higher than topHolders figure.
-	if report.CreatorBalance > 0 {
+	creatorBal := parseJSONFloat64(report.CreatorBalance)
+	if creatorBal > 0 {
 		var denom float64
 		if supplyRaw != nil && supplyRaw.Sign() > 0 {
 			denom, _ = new(big.Float).SetInt(supplyRaw).Float64()
-		} else if report.Token.Supply > 0 {
-			denom = float64(report.Token.Supply)
+		} else {
+			denom = parseJSONFloat64(report.Token.Supply)
 		}
 		if denom > 0 {
-			calcDev := (float64(report.CreatorBalance) / denom) * 100.0
+			calcDev := (creatorBal / denom) * 100.0
 			if isFinite(calcDev) && calcDev > devPct {
 				devPct = calcDev
 			}

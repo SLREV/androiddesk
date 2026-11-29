@@ -138,6 +138,18 @@ type LogEntry struct {
 	Message string `json:"message"`
 }
 
+// CycleDiagnostic summarizes why candidates passed or were blocked in the latest cycle.
+type CycleDiagnostic struct {
+	Scanned      int    `json:"scanned"`
+	Liquid       int    `json:"liquid"`
+	SafetyOK     int    `json:"safety_ok"`
+	FilterPass   int    `json:"filter_pass"`
+	AnalystPass  int    `json:"analyst_pass"`
+	Executed     int    `json:"executed"`
+	TopBlocker   string `json:"top_blocker,omitempty"`
+	UpdatedAtWIB string `json:"updated_at_wib,omitempty"`
+}
+
 // DeskState is the full snapshot served to the dashboard and saved to state.json.
 type DeskState struct {
 	Mode              string         `json:"mode"`
@@ -179,6 +191,7 @@ type DeskState struct {
 	AIStrategyPrompt  string            `json:"ai_strategy_prompt,omitempty"`
 	AIWatchlist       []WatchlistToken  `json:"ai_watchlist,omitempty"`
 	RecentAICommands  []AICommandRecord `json:"recent_ai_commands,omitempty"`
+	LastCycleDiag     CycleDiagnostic   `json:"last_cycle_diag,omitempty"`
 }
 
 // SettingsSnapshot is the secret-masked configuration view returned by GET /api/settings.
@@ -206,6 +219,7 @@ type SettingsSnapshot struct {
 	SolanaRPCURL        string   `json:"solana_rpc_url"`
 	SolanaPublicKey     string   `json:"solana_public_key"`
 	HasSolanaPrivateKey bool     `json:"has_solana_private_key"`
+	HasJupiterAPIKey    bool     `json:"has_jupiter_api_key"`
 	SlippageBps         int      `json:"slippage_bps"`
 	PriorityFeeLamports int      `json:"priority_fee_lamports"`
 	LiveArmed           bool     `json:"live_armed"`
@@ -241,6 +255,8 @@ type SettingsUpdate struct {
 	SolanaPublicKey       *string  `json:"solana_public_key,omitempty"`
 	SolanaPrivateKey      string   `json:"solana_private_key,omitempty"`
 	ClearSolanaPrivateKey bool     `json:"clear_solana_private_key,omitempty"`
+	JupiterAPIKey         string   `json:"jupiter_api_key,omitempty"`
+	ClearJupiterAPIKey    bool     `json:"clear_jupiter_api_key,omitempty"`
 	SlippageBps           *int     `json:"slippage_bps,omitempty"`
 	PriorityFeeLamports   *int     `json:"priority_fee_lamports,omitempty"`
 }

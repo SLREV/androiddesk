@@ -538,6 +538,7 @@ func (s *Server) buildSettingsSnapshot() SettingsSnapshot {
 		SolanaRPCURL:        cfg.SolanaRPCURL,
 		SolanaPublicKey:     cfg.SolanaPublicKey,
 		HasSolanaPrivateKey: cfg.SolanaPrivateKey != "",
+		HasJupiterAPIKey:    cfg.JupiterAPIKey != "",
 		MaxLiveTradeUSD:     cfg.MaxLiveTradeUSD,
 		MinSolForGas:        cfg.MinSolForGas,
 		SlippageBps:         cfg.SlippageBps,
@@ -814,6 +815,12 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			updates["SOLANA_PRIVATE_KEY"] = k
 		}
 
+		if req.ClearJupiterAPIKey {
+			removals = append(removals, "DESK_JUPITER_API_KEY", "JUPITER_API_KEY")
+		} else if k := cleanAPIKey(req.JupiterAPIKey); k != "" {
+			updates["DESK_JUPITER_API_KEY"] = k
+		}
+
 		if req.MaxLiveTradeUSD != nil {
 			v := *req.MaxLiveTradeUSD
 			if !isFinite(v) || v <= 0 || v > MaxLiveTradeCapUSD {
@@ -1073,5 +1080,6 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 		"ai_strategy_prompt":   st.AIStrategyPrompt,
 		"ai_watchlist":         watchlist,
 		"recent_ai_commands":   recentCmds,
+		"last_cycle_diag":      st.LastCycleDiag,
 	}
 }

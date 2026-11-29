@@ -150,6 +150,10 @@
   .ai-pick{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:8px 9px;border-radius:8px;border:1px solid var(--line);background:var(--card)}
   .ai-pick-meta{font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:2px}
   .ai-pick-reason{font-size:12px;margin-top:3px}
+  .cycle-diag{display:none;margin-bottom:10px;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card2);font-family:var(--mono);font-size:11.5px;line-height:1.45}
+  .cycle-diag.show{display:block}
+  .cycle-diag-blocker{margin-top:4px;font-family:inherit;font-size:12px;color:var(--amber)}
+  .cycle-diag-blocker.ok{color:var(--green)}
   @media (max-width:640px){
     .ag{grid-template-columns:32px 96px 1fr auto}
     .rules,.field-row{grid-template-columns:1fr}
@@ -248,6 +252,7 @@
       <h2>Desk · 6 agents</h2>
       <span class="muted" id="deskCounts">0 scanned · 0 traded</span>
     </div>
+    <div class="cycle-diag" id="cycleDiagBox"></div>
     <div class="agents" id="agents"></div>
   </div>
 
@@ -432,6 +437,15 @@
           </label>
           <input id="sPrivKey" class="mono" type="password" placeholder="Kosongkan untuk mempertahankan kunci tersimpan">
           <label class="check-row"><input id="cPrivKey" type="checkbox"><span>Hapus SOLANA_PRIVATE_KEY</span></label>
+        </div>
+        <div class="field">
+          <label for="sJupKey">
+            <span>Jupiter API Key (DESK_JUPITER_API_KEY — gratis di portal.jup.ag)</span>
+            <span class="badge-key empty" id="bJupKey">Kosong</span>
+          </label>
+          <input id="sJupKey" class="mono" type="password" placeholder="Kosongkan untuk pertahankan (disarankan utk Live 2026)">
+          <label class="check-row"><input id="cJupKey" type="checkbox"><span>Hapus DESK_JUPITER_API_KEY</span></label>
+          <small>Jika Jupiter mengembalikan HTTP 401/429 pada lite-api, buat API key gratis di <code>portal.jup.ag</code> dan tempel di sini agar rute otomatis memakai <code>api.jup.ag</code>.</small>
         </div>
         <div class="field-row">
           <div class="field">
@@ -635,6 +649,19 @@
         <span class="pill ${m.cls}">${esc(d.badge||"")}</span>
       </div>`;
     }).join("");
+
+    const diagBox = $("#cycleDiagBox");
+    const dg = st.last_cycle_diag || {};
+    if (dg && (dg.updated_at_wib || dg.top_blocker)) {
+      const okCls = Number(dg.executed || 0) > 0 ? " ok" : "";
+      const funnel = `Siklus (${dg.updated_at_wib || "WIB"}): Dipindai ${Number(dg.scanned||0)} → Liq≥$40k ${Number(dg.liquid||0)} → Safety OK ${Number(dg.safety_ok||0)} → 8 Rules ${Number(dg.filter_pass||0)} → Skor≥70 ${Number(dg.analyst_pass||0)} → Trade ${Number(dg.executed||0)}`;
+      const blocker = dg.top_blocker ? `<div class="cycle-diag-blocker${okCls}">Status: ${esc(dg.top_blocker)}</div>` : "";
+      diagBox.innerHTML = `<div>${esc(funnel)}</div>${blocker}`;
+      diagBox.className = "cycle-diag show";
+    } else {
+      diagBox.className = "cycle-diag";
+      diagBox.innerHTML = "";
+    }
 
     const open = st.open_positions || [];
     $("#posCard").style.display = open.length ? "block" : "none";
@@ -1018,6 +1045,9 @@
       } else if (d.balance_error) {
         lines.push(`RPC Balance Error: ${d.balance_error}`);
       }
+      if (d.jupiter_status) {
+        lines.push(`Jupiter Swap API: ${d.jupiter_ok ? "OK" : "ERROR"} (${d.jupiter_status})`);
+      }
       box.textContent = lines.join("\n");
     } catch (_) {
       box.textContent = "Gagal menghubungi server lokal.";
@@ -1067,6 +1097,9 @@
       $("#sPrivKey").value = "";
       $("#cPrivKey").checked = false;
       setKeyBadge("#bPrivKey", !!s.has_solana_private_key);
+      $("#sJupKey").value = "";
+      $("#cJupKey").checked = false;
+      setKeyBadge("#bJupKey", !!s.has_jupiter_api_key);
       $("#sSlippage").value = s.slippage_bps ?? 150;
       $("#sPriority").value = s.priority_fee_lamports ?? 50000;
       syncProviderUI();
@@ -1119,6 +1152,8 @@
       solana_public_key: $("#sPubKey").value.trim(),
       solana_private_key: $("#sPrivKey").value.trim(),
       clear_solana_private_key: $("#cPrivKey").checked,
+      jupiter_api_key: $("#sJupKey").value.trim(),
+      clear_jupiter_api_key: $("#cJupKey").checked,
       slippage_bps: Math.round(Number($("#sSlippage").value)),
       priority_fee_lamports: Math.round(Number($("#sPriority").value))
     };

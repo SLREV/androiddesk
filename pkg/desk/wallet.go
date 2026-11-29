@@ -384,23 +384,63 @@ func (w *WalletClient) swapTokensContext(ctx context.Context, inputMint, outputM
 	return res
 }
 
+type jupiterTarget struct {
+	rawURL string
+	useKey bool
+}
+
+func (w *WalletClient) jupiterTargets(overrideURL, defaultLiteURL, defaultAPIURL string) []jupiterTarget {
+	key := ""
+	if w.cfg != nil {
+		key = cleanAPIKey(w.cfg.JupiterAPIKey)
+	}
+	trimmed := strings.TrimSpace(overrideURL)
+	if trimmed != "" && trimmed != defaultLiteURL && trimmed != defaultAPIURL {
+		// Explicit custom or mock test URL: respect it without redirecting away.
+		return []jupiterTarget{{rawURL: trimmed, useKey: key != ""}}
+	}
+	if key != "" {
+		return []jupiterTarget{
+			{rawURL: defaultAPIURL, useKey: true},
+			{rawURL: defaultLiteURL, useKey: false},
+		}
+	}
+	return []jupiterTarget{
+		{rawURL: defaultLiteURL, useKey: false},
+		{rawURL: defaultAPIURL, useKey: false},
+	}
+}
+
+func formatJupiterHTTPError(status int, hasKey bool, body []byte) error {
+	snippet := truncate(redactSecretsInText(strings.TrimSpace(string(body))), 160)
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		if !hasKey {
+			return fmt.Errorf("HTTP %d — Jupiter membutuhkan API key gratis (portal.jup.ag); isi DESK_JUPITER_API_KEY di Pengaturan → Wallet & RPC", status)
+		}
+		return fmt.Errorf("HTTP %d — DESK_JUPITER_API_KEY ditolak Jupiter (%s)", status, snippet)
+	}
+	if status == http.StatusTooManyRequests {
+		return fmt.Errorf("HTTP 429 (rate limit Jupiter) — disarankan isi DESK_JUPITER_API_KEY gratis dari portal.jup.ag")
+	}
+	return fmt.Errorf("HTTP %d: %s", status, snippet)
+}
+
+func shouldFallbackJupiterStatus(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests || status >= 500
+}
+
 // GetJupiterQuote fetches a swap quote from Jupiter v1 API.
 func (w *WalletClient) GetJupiterQuote(inputMint, outputMint, amountRaw string) (json.RawMessage, string, error) {
 	return w.GetJupiterQuoteContext(context.Background(), inputMint, outputMint, amountRaw)
 }
 
 func (w *WalletClient) GetJupiterQuoteContext(ctx context.Context, inputMint, outputMint, amountRaw string) (json.RawMessage, string, error) {
-	quoteEndpoint := JupiterQuoteURL
-	if w.quoteURL != "" {
-		quoteEndpoint = w.quoteURL
-	}
-	u, err := ValidateHTTPSURL(quoteEndpoint)
-	if err != nil {
-		return nil, "", err
-	}
+	targets := w.jupiterTargets(w.quoteURL, JupiterQuoteURL, JupiterAPIQuoteURL)
 	slippage := 150
 	maxImpact := DefaultMaxPriceImpact
+	apiKey := ""
 	if w.cfg != nil {
+		apiKey = cleanAPIKey(w.cfg.JupiterAPIKey)
 		if w.cfg.SlippageBps > 0 {
 			slippage = w.cfg.SlippageBps
 		}
@@ -408,43 +448,75 @@ func (w *WalletClient) GetJupiterQuoteContext(ctx context.Context, inputMint, ou
 			maxImpact = w.cfg.MaxPriceImpactPct
 		}
 	}
-	q := u.Query()
-	q.Set("inputMint", inputMint)
-	q.Set("outputMint", outputMint)
-	q.Set("amount", amountRaw)
-	q.Set("slippageBps", strconv.Itoa(slippage))
-	u.RawQuery = q.Encode()
 
 	client := w.client()
-	var resp *http.Response
-	for attempt := 0; attempt < 2; attempt++ {
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if reqErr != nil {
-			return nil, "", reqErr
-		}
-		setStandardJSONHeaders(req)
-		resp, err = client.Do(req)
-		if err == nil {
-			break
-		}
-		if attempt == 0 && isTransientNetworkError(ctx, err) {
-			client.CloseIdleConnections()
-			select {
-			case <-ctx.Done():
-				return nil, "", errors.New(sanitizeNetworkError(ctx.Err()))
-			case <-time.After(250 * time.Millisecond):
-			}
+	var body []byte
+	var lastErr error
+	for ti, target := range targets {
+		u, err := ValidateHTTPSURL(target.rawURL)
+		if err != nil {
+			lastErr = err
 			continue
 		}
-		return nil, "", errors.New(sanitizeNetworkError(err))
+		q := u.Query()
+		q.Set("inputMint", inputMint)
+		q.Set("outputMint", outputMint)
+		q.Set("amount", amountRaw)
+		q.Set("slippageBps", strconv.Itoa(slippage))
+		u.RawQuery = q.Encode()
+
+		var resp *http.Response
+		for attempt := 0; attempt < 2; attempt++ {
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+			if reqErr != nil {
+				return nil, "", reqErr
+			}
+			setStandardJSONHeaders(req)
+			if target.useKey && apiKey != "" {
+				req.Header.Set("x-api-key", apiKey)
+			}
+			resp, err = client.Do(req)
+			if err == nil {
+				break
+			}
+			if attempt == 0 && isTransientNetworkError(ctx, err) {
+				client.CloseIdleConnections()
+				select {
+				case <-ctx.Done():
+					return nil, "", errors.New(sanitizeNetworkError(ctx.Err()))
+				case <-time.After(250 * time.Millisecond):
+				}
+				continue
+			}
+			lastErr = errors.New(sanitizeNetworkError(err))
+			break
+		}
+		if err != nil {
+			if ti+1 < len(targets) && ctx.Err() == nil {
+				continue
+			}
+			return nil, "", lastErr
+		}
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxWalletHTTPBytes))
+		status := resp.StatusCode
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if status == http.StatusOK {
+			body = respBody
+			lastErr = nil
+			break
+		}
+		lastErr = formatJupiterHTTPError(status, apiKey != "", respBody)
+		if ti+1 < len(targets) && shouldFallbackJupiterStatus(status) && ctx.Err() == nil {
+			continue
+		}
+		return nil, "", lastErr
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWalletHTTPBytes))
-	if err != nil {
-		return nil, "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 180))
+	if lastErr != nil {
+		return nil, "", lastErr
 	}
 	var parsed struct {
 		InputMint      string `json:"inputMint"`
@@ -487,10 +559,11 @@ func (w *WalletClient) BuildJupiterSwapTxContext(ctx context.Context, quoteRespo
 	if w.cfg == nil {
 		return "", errors.New("wallet config missing")
 	}
-	u, err := ValidateHTTPSURL(w.cfg.JupiterSwapURL)
-	if err != nil {
+	if _, err := ValidateHTTPSURL(w.cfg.JupiterSwapURL); err != nil {
 		return "", fmt.Errorf("invalid DESK_JUPITER_SWAP_URL: %w", err)
 	}
+	apiKey := cleanAPIKey(w.cfg.JupiterAPIKey)
+	targets := w.jupiterTargets(w.cfg.JupiterSwapURL, JupiterSwapURL, JupiterAPISwapURL)
 	payload := map[string]any{
 		"quoteResponse":             quoteResponse,
 		"userPublicKey":             w.PublicKey(),
@@ -502,23 +575,52 @@ func (w *WalletClient) BuildJupiterSwapTxContext(ctx context.Context, quoteRespo
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(b))
-	if err != nil {
-		return "", err
+
+	var body []byte
+	var lastErr error
+	for ti, target := range targets {
+		u, err := ValidateHTTPSURL(target.rawURL)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(b))
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		setStandardJSONHeaders(req)
+		if target.useKey && apiKey != "" {
+			req.Header.Set("x-api-key", apiKey)
+		}
+		resp, doErr := w.client().Do(req)
+		if doErr != nil {
+			lastErr = errors.New(sanitizeNetworkError(doErr))
+			if ti+1 < len(targets) && ctx.Err() == nil {
+				continue
+			}
+			return "", lastErr
+		}
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxWalletHTTPBytes))
+		status := resp.StatusCode
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if status == http.StatusOK {
+			body = respBody
+			lastErr = nil
+			break
+		}
+		lastErr = formatJupiterHTTPError(status, apiKey != "", respBody)
+		if ti+1 < len(targets) && shouldFallbackJupiterStatus(status) && ctx.Err() == nil {
+			continue
+		}
+		return "", lastErr
 	}
-	req.Header.Set("Content-Type", "application/json")
-	setStandardJSONHeaders(req)
-	resp, err := w.client().Do(req)
-	if err != nil {
-		return "", errors.New(sanitizeNetworkError(err))
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxWalletHTTPBytes))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(body), 180))
+	if lastErr != nil {
+		return "", lastErr
 	}
 	var parsed struct {
 		SwapTransaction string `json:"swapTransaction"`

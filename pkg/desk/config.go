@@ -41,6 +41,9 @@ const (
 	DexScreenerProfilesURL  = "https://api.dexscreener.com/token-profiles/latest/v1"
 	DexScreenerPairsURL     = "https://api.dexscreener.com/latest/dex/tokens/"
 	JupiterQuoteURL      = "https://lite-api.jup.ag/swap/v1/quote"
+	JupiterSwapURL       = "https://lite-api.jup.ag/swap/v1/swap"
+	JupiterAPIQuoteURL   = "https://api.jup.ag/swap/v1/quote"
+	JupiterAPISwapURL    = "https://api.jup.ag/swap/v1/swap"
 	SolMint              = "So11111111111111111111111111111111111111112"
 	UsdcMint             = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 	VercelGatewayBaseURL = "https://ai-gateway.vercel.sh/v1"
@@ -87,6 +90,7 @@ type Config struct {
 	SolanaRPCURL        string
 	SolanaPublicKey     string
 	SolanaPrivateKey    string
+	JupiterAPIKey       string
 	JupiterSwapURL      string
 	RugCheckBaseURL     string
 	SlippageBps         int
@@ -513,6 +517,10 @@ func LoadConfig(envPath string) *Config {
 	if rugCheckURL == "" {
 		rugCheckURL = getEnv("DESK_RUGCHECK_URL", DefaultRugCheckBaseURL)
 	}
+	jupiterAPIKey := cleanAPIKey(lookup("DESK_JUPITER_API_KEY"))
+	if jupiterAPIKey == "" {
+		jupiterAPIKey = cleanAPIKey(lookup("JUPITER_API_KEY"))
+	}
 
 	cfg := &Config{
 		DataDir:             dataDir,
@@ -541,7 +549,8 @@ func LoadConfig(envPath string) *Config {
 		SolanaRPCURL:        strings.TrimSpace(lookup("SOLANA_RPC_URL")),
 		SolanaPublicKey:     strings.TrimSpace(lookup("SOLANA_PUBLIC_KEY")),
 		SolanaPrivateKey:    strings.TrimSpace(lookup("SOLANA_PRIVATE_KEY")),
-		JupiterSwapURL:      getEnv("DESK_JUPITER_SWAP_URL", "https://lite-api.jup.ag/swap/v1/swap"),
+		JupiterAPIKey:       jupiterAPIKey,
+		JupiterSwapURL:      getEnv("DESK_JUPITER_SWAP_URL", JupiterSwapURL),
 		RugCheckBaseURL:     rugCheckURL,
 		SlippageBps:         slippageBps,
 		PriorityFeeLamports: priorityFee,

@@ -26,6 +26,7 @@ data class EnvConfig(
     val solanaRpcUrl: String = "",
     val solanaPublicKey: String = "",
     val hasSolanaPrivateKey: Boolean = false,
+    val hasJupiterApiKey: Boolean = false,
     val maxLiveTradeUsd: String = "2",
     val minSolForGas: String = "0.02",
     val slippageBps: String = "150",
@@ -58,7 +59,8 @@ data class EnvFormInput(
     val minSolForGas: String = "0.02",
     val txConfirmTimeoutSec: String = "45",
     val maxPriceImpactPct: String = "5",
-    val rugCheckBaseUrl: String = "https://api.rugcheck.xyz"
+    val rugCheckBaseUrl: String = "https://api.rugcheck.xyz",
+    val jupiterApiKey: SecretChange = SecretChange()
 )
 
 object EnvSettings {
@@ -211,6 +213,7 @@ DESK_LLM_API_KEY=
             solanaRpcUrl = map["SOLANA_RPC_URL"]?.trim() ?: "",
             solanaPublicKey = map["SOLANA_PUBLIC_KEY"]?.trim() ?: "",
             hasSolanaPrivateKey = !map["SOLANA_PRIVATE_KEY"].isNullOrBlank(),
+            hasJupiterApiKey = !map["DESK_JUPITER_API_KEY"].isNullOrBlank() || !map["JUPITER_API_KEY"].isNullOrBlank(),
             maxLiveTradeUsd = map["DESK_MAX_LIVE_TRADE_USD"]?.ifBlank { null } ?: "2",
             minSolForGas = map["DESK_MIN_SOL_FOR_GAS"]?.ifBlank { null } ?: "0.02",
             slippageBps = map["DESK_SLIPPAGE_BPS"]?.ifBlank { null } ?: "150",
@@ -351,7 +354,7 @@ DESK_LLM_API_KEY=
         } else {
             input.solanaPrivateKey.value
         }
-        val secretValues = listOf(input.llmApiKey.value, input.aiGatewayKey.value, normalizedPriv)
+        val secretValues = listOf(input.llmApiKey.value, input.aiGatewayKey.value, normalizedPriv, input.jupiterApiKey.value)
         if (secretValues.any { hasControlChars(it) }) {
             return "Nilai rahasia tidak boleh mengandung baris baru atau karakter kontrol."
         }
@@ -407,6 +410,10 @@ DESK_LLM_API_KEY=
             input.solanaPrivateKey
         }
         applySecret("SOLANA_PRIVATE_KEY", normalizedPrivChange, updates, removals)
+        applySecret("DESK_JUPITER_API_KEY", input.jupiterApiKey, updates, removals)
+        if (input.jupiterApiKey.action == SecretAction.CLEAR) {
+            removals.add("JUPITER_API_KEY")
+        }
 
         updates["DESK_MAX_LIVE_TRADE_USD"] = input.maxLiveTradeUsd.trim()
         updates["DESK_MIN_SOL_FOR_GAS"] = input.minSolForGas.trim()
