@@ -8,8 +8,19 @@ type TokenCandidate struct {
 	DEX           string  `json:"dex"`
 	PriceUSD      float64 `json:"price_usd"`
 	LiquidityUSD  float64 `json:"liquidity_usd"`
+	VolumeM5USD   float64 `json:"volume_m5_usd,omitempty"`
 	VolumeH1USD   float64 `json:"volume_h1_usd"`
+	VolumeH24USD  float64 `json:"volume_h24_usd,omitempty"`
+	ChangeM5Pct   float64 `json:"change_m5_pct,omitempty"`
 	ChangeH1Pct   float64 `json:"change_h1_pct"`
+	BuysM5        int     `json:"buys_m5,omitempty"`
+	SellsM5       int     `json:"sells_m5,omitempty"`
+	BuysH1        int     `json:"buys_h1,omitempty"`
+	SellsH1       int     `json:"sells_h1,omitempty"`
+	MarketCapUSD  float64 `json:"market_cap_usd,omitempty"`
+	FDVUSD        float64 `json:"fdv_usd,omitempty"`
+	PairAgeMin    float64 `json:"pair_age_min,omitempty"`
+	Source        string  `json:"source,omitempty"`
 	MintRevoked   bool    `json:"mint_revoked"`
 	FreezeRevoked bool    `json:"freeze_revoked"`
 	LPSafe        bool    `json:"lp_safe"`
@@ -19,6 +30,58 @@ type TokenCandidate struct {
 	DataComplete  bool    `json:"data_complete"`
 	Score         int     `json:"score"`
 	AnalystNote   string  `json:"analyst_note,omitempty"`
+}
+
+// WatchlistToken is a Solana token forwarded from manual AI commands to Scout/Analyst.
+type WatchlistToken struct {
+	Mint         string  `json:"mint"`
+	Symbol       string  `json:"symbol"`
+	Verdict      string  `json:"verdict,omitempty"`
+	Reason       string  `json:"reason,omitempty"`
+	LiquidityUSD float64 `json:"liquidity_usd,omitempty"`
+	VolumeM5USD  float64 `json:"volume_m5_usd,omitempty"`
+	VolumeH1USD  float64 `json:"volume_h1_usd,omitempty"`
+	ChangeM5Pct  float64 `json:"change_m5_pct,omitempty"`
+	BuysM5       int     `json:"buys_m5,omitempty"`
+	SellsM5      int     `json:"sells_m5,omitempty"`
+	MarketCapUSD float64 `json:"market_cap_usd,omitempty"`
+	AddedAtWIB   string  `json:"added_at_wib,omitempty"`
+	ExpiresUnix  int64   `json:"expires_unix,omitempty"`
+}
+
+// AICommandPick is a verified real-data token recommendation returned by an AI command.
+type AICommandPick struct {
+	Mint         string  `json:"mint"`
+	Symbol       string  `json:"symbol"`
+	Verdict      string  `json:"verdict"` // "WATCH", "BUY", or "AVOID"
+	Reason       string  `json:"reason"`
+	PriceUSD     float64 `json:"price_usd,omitempty"`
+	LiquidityUSD float64 `json:"liquidity_usd,omitempty"`
+	VolumeM5USD  float64 `json:"volume_m5_usd,omitempty"`
+	VolumeH1USD  float64 `json:"volume_h1_usd,omitempty"`
+	ChangeM5Pct  float64 `json:"change_m5_pct,omitempty"`
+	ChangeH1Pct  float64 `json:"change_h1_pct,omitempty"`
+	BuysM5       int     `json:"buys_m5,omitempty"`
+	SellsM5      int     `json:"sells_m5,omitempty"`
+	MarketCapUSD float64 `json:"market_cap_usd,omitempty"`
+	PairAgeMin   float64 `json:"pair_age_min,omitempty"`
+	Forwarded    bool    `json:"forwarded,omitempty"`
+}
+
+// AICommandRecord records a user's manual AI command, live-data analysis, and forwarded picks.
+type AICommandRecord struct {
+	ID            string          `json:"id"`
+	TimeWIB       string          `json:"time_wib"`
+	Prompt        string          `json:"prompt"`
+	Analysis      string          `json:"analysis"`
+	Directive     string          `json:"directive,omitempty"`
+	Picks         []AICommandPick `json:"picks,omitempty"`
+	ScannedCount  int             `json:"scanned_count"`
+	ForwardedCnt  int             `json:"forwarded_count"`
+	Provider      string          `json:"provider,omitempty"`
+	Model         string          `json:"model,omitempty"`
+	LatencyMs     int64           `json:"latency_ms,omitempty"`
+	Error         string          `json:"error,omitempty"`
 }
 
 // LLMAssessment holds a structured AI verdict from an OpenAI-compatible or Vercel AI Gateway model.
@@ -110,9 +173,12 @@ type DeskState struct {
 	WalletSyncedAt    string         `json:"wallet_synced_at,omitempty"`
 	LiveStartUSD      float64        `json:"live_start_usd,omitempty"`
 	LiveDayStartUSD   float64        `json:"live_day_start_usd,omitempty"`
-	LiveEquityUSD     float64        `json:"live_equity_usd,omitempty"`
-	LivePnLUSD        float64        `json:"live_pnl_usd,omitempty"`
-	LivePnLPct        float64        `json:"live_pnl_pct,omitempty"`
+	LiveEquityUSD     float64           `json:"live_equity_usd,omitempty"`
+	LivePnLUSD        float64           `json:"live_pnl_usd,omitempty"`
+	LivePnLPct        float64           `json:"live_pnl_pct,omitempty"`
+	AIStrategyPrompt  string            `json:"ai_strategy_prompt,omitempty"`
+	AIWatchlist       []WatchlistToken  `json:"ai_watchlist,omitempty"`
+	RecentAICommands  []AICommandRecord `json:"recent_ai_commands,omitempty"`
 }
 
 // SettingsSnapshot is the secret-masked configuration view returned by GET /api/settings.

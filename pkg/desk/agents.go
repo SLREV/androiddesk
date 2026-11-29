@@ -42,10 +42,13 @@ type Crew struct {
 	intervalCh  chan time.Duration
 	loopCancel  context.CancelFunc
 	running     bool
-	subscribers map[chan []byte]struct{}
-	subMu       sync.Mutex
-	posSeq      int
-	lastLLMCall time.Time
+	subscribers     map[chan []byte]struct{}
+	subMu           sync.Mutex
+	posSeq          int
+	aiCmdSeq        int
+	lastLLMCall     time.Time
+	dexFeedURLs     []string // optional override for tests
+	dexPairsBaseURL string   // optional override for tests
 }
 
 func newKilledByRuleMap() map[string]int {
@@ -644,6 +647,15 @@ func (c *Crew) StateSnapshot() DeskState {
 	st.ClosedTrades = append([]ClosedTrade(nil), c.state.ClosedTrades...)
 	st.RecentLogs = append([]LogEntry(nil), c.state.RecentLogs...)
 	st.EnvFilesLoaded = append([]string(nil), c.state.EnvFilesLoaded...)
+	st.AIWatchlist = append([]WatchlistToken(nil), c.state.AIWatchlist...)
+	if len(c.state.RecentAICommands) > 0 {
+		cmds := make([]AICommandRecord, len(c.state.RecentAICommands))
+		for i, rec := range c.state.RecentAICommands {
+			rec.Picks = append([]AICommandPick(nil), rec.Picks...)
+			cmds[i] = rec
+		}
+		st.RecentAICommands = cmds
+	}
 	st.KilledByRule = newKilledByRuleMap()
 	for k, v := range c.state.KilledByRule {
 		st.KilledByRule[k] = v
@@ -961,8 +973,25 @@ func (c *Crew) runScoutContext(ctx context.Context, mode string) []TokenCandidat
 	return c.generateDemoCandidates()
 }
 
-func (c *Crew) fetchDexScreenerLiveContext(ctx context.Context) []TokenCandidate {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, DexScreenerBoostsURL, nil)
+func (c *Crew) dexDiscoveryFeeds() []string {
+	if len(c.dexFeedURLs) > 0 {
+		return c.dexFeedURLs
+	}
+	return []string{DexScreenerBoostsURL, DexScreenerTopBoostsURL, DexScreenerProfilesURL}
+}
+
+func (c *Crew) dexPairsURLPrefix() string {
+	if strings.TrimSpace(c.dexPairsBaseURL) != "" {
+		return c.dexPairsBaseURL
+	}
+	return DexScreenerPairsURL
+}
+
+func (c *Crew) fetchDexFeedMintsContext(ctx context.Context, feedURL string, limit int) []string {
+	if c.httpClient == nil {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feedURL, nil)
 	if err != nil {
 		return nil
 	}
@@ -978,34 +1007,90 @@ func (c *Crew) fetchDexScreenerLiveContext(ctx context.Context) []TokenCandidate
 	var raw []struct {
 		ChainID      string `json:"chainId"`
 		TokenAddress string `json:"tokenAddress"`
-		Description  string `json:"description"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxDexHTTPBytes)).Decode(&raw); err != nil {
 		return nil
 	}
-	seenMints := make(map[string]bool, 8)
-	var out []TokenCandidate
+	var out []string
 	for _, item := range raw {
-		if ctx.Err() != nil {
-			break
-		}
 		if strings.ToLower(item.ChainID) != "solana" || !isValidSolanaMint(item.TokenAddress) {
 			continue
 		}
-		if seenMints[item.TokenAddress] {
+		if item.TokenAddress == SolMint || item.TokenAddress == UsdcMint {
 			continue
 		}
-		seenMints[item.TokenAddress] = true
-		if len(out) >= 5 {
+		out = append(out, item.TokenAddress)
+		if limit > 0 && len(out) >= limit {
 			break
 		}
-		if tc, ok := c.fetchPairDetailsContext(ctx, item.TokenAddress); ok {
-			// Only spend RPC + RugCheck calls on candidates that pass basic DexScreener liquidity/momentum bounds.
-			if tc.LiquidityUSD >= 40000.0 && tc.ChangeH1Pct <= 80.0 {
-				if err := c.enrichTokenSafetyContext(ctx, &tc); err != nil {
-					c.mu.Lock()
-					c.addLogLocked("Scout", "DEBUG", fmt.Sprintf("Safety check %s incomplete: %s", tc.Symbol, err.Error()))
-					c.mu.Unlock()
+	}
+	return out
+}
+
+// discoverLiveCandidatesContext fetches live DexScreener candidates (buy/sell 5m & 1h, volume 5m/1h/24h,
+// MCap/FDV, pair age) prioritizing explicitMints + active AI Watchlist + multi-feed DexScreener Solana discovery.
+func (c *Crew) discoverLiveCandidatesContext(ctx context.Context, explicitMints []string, maxCount int, enrichSafety bool) []TokenCandidate {
+	if maxCount <= 0 {
+		maxCount = 8
+	}
+	nowUnix := time.Now().Unix()
+
+	type mintSpec struct {
+		mint   string
+		source string
+	}
+	seen := make(map[string]bool, maxCount*2)
+	var queue []mintSpec
+	enqueue := func(mint, source string) {
+		m := strings.TrimSpace(mint)
+		if !isValidSolanaMint(m) || seen[m] {
+			return
+		}
+		seen[m] = true
+		queue = append(queue, mintSpec{mint: m, source: source})
+	}
+
+	// 1. Explicit mints (e.g. pasted in manual AI command prompt).
+	for _, m := range explicitMints {
+		enqueue(m, "prompt_mint")
+	}
+
+	// 2. Active AI Watchlist mints forwarded to Scout & Analyst.
+	c.mu.RLock()
+	wlCopy := append([]WatchlistToken(nil), c.state.AIWatchlist...)
+	c.mu.RUnlock()
+	for _, w := range wlCopy {
+		if w.ExpiresUnix > 0 && w.ExpiresUnix < nowUnix {
+			continue
+		}
+		enqueue(w.Mint, "ai_watchlist")
+	}
+
+	// 3. Multi-feed DexScreener discovery (latest boosts, top boosts, latest token profiles).
+	for _, feedURL := range c.dexDiscoveryFeeds() {
+		if ctx.Err() != nil || len(queue) >= maxCount*2 {
+			break
+		}
+		for _, m := range c.fetchDexFeedMintsContext(ctx, feedURL, maxCount) {
+			enqueue(m, "dexscreener")
+		}
+	}
+
+	var out []TokenCandidate
+	for _, spec := range queue {
+		if ctx.Err() != nil || len(out) >= maxCount {
+			break
+		}
+		if tc, ok := c.fetchPairDetailsContext(ctx, spec.mint); ok {
+			tc.Source = spec.source
+			if enrichSafety {
+				// Always verify safety for AI watchlist picks or candidates meeting base liquidity/momentum bounds.
+				if spec.source == "ai_watchlist" || (tc.LiquidityUSD >= 40000.0 && tc.ChangeH1Pct <= 80.0) {
+					if err := c.enrichTokenSafetyContext(ctx, &tc); err != nil {
+						c.mu.Lock()
+						c.addLogLocked("Scout", "DEBUG", fmt.Sprintf("Safety check %s incomplete: %s", tc.Symbol, err.Error()))
+						c.mu.Unlock()
+					}
 				}
 			}
 			out = append(out, tc)
@@ -1014,11 +1099,15 @@ func (c *Crew) fetchDexScreenerLiveContext(ctx context.Context) []TokenCandidate
 	return out
 }
 
+func (c *Crew) fetchDexScreenerLiveContext(ctx context.Context) []TokenCandidate {
+	return c.discoverLiveCandidatesContext(ctx, nil, 8, true)
+}
+
 func (c *Crew) fetchPairDetailsContext(ctx context.Context, mint string) (TokenCandidate, bool) {
-	if !isValidSolanaMint(mint) {
+	if !isValidSolanaMint(mint) || c.httpClient == nil {
 		return TokenCandidate{}, false
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, DexScreenerPairsURL+url.PathEscape(mint), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.dexPairsURLPrefix()+url.PathEscape(mint), nil)
 	if err != nil {
 		return TokenCandidate{}, false
 	}
@@ -1033,23 +1122,39 @@ func (c *Crew) fetchPairDetailsContext(ctx context.Context, mint string) (TokenC
 	}
 	var payload struct {
 		Pairs []struct {
-			ChainID   string `json:"chainId"`
-			DexID     string `json:"dexId"`
-			BaseToken struct {
+			ChainID       string `json:"chainId"`
+			DexID         string `json:"dexId"`
+			PairCreatedAt int64  `json:"pairCreatedAt"`
+			BaseToken     struct {
 				Address string `json:"address"`
 				Symbol  string `json:"symbol"`
 				Name    string `json:"name"`
 			} `json:"baseToken"`
 			PriceUSD  string `json:"priceUsd"`
+			MarketCap float64 `json:"marketCap"`
+			FDV       float64 `json:"fdv"`
 			Liquidity struct {
 				USD float64 `json:"usd"`
 			} `json:"liquidity"`
 			Volume struct {
-				H1 float64 `json:"h1"`
+				M5  float64 `json:"m5"`
+				H1  float64 `json:"h1"`
+				H24 float64 `json:"h24"`
 			} `json:"volume"`
 			PriceChange struct {
+				M5 float64 `json:"m5"`
 				H1 float64 `json:"h1"`
 			} `json:"priceChange"`
+			Txns struct {
+				M5 struct {
+					Buys  int `json:"buys"`
+					Sells int `json:"sells"`
+				} `json:"m5"`
+				H1 struct {
+					Buys  int `json:"buys"`
+					Sells int `json:"sells"`
+				} `json:"h1"`
+			} `json:"txns"`
 		} `json:"pairs"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxDexHTTPBytes)).Decode(&payload); err != nil || len(payload.Pairs) == 0 {
@@ -1081,6 +1186,36 @@ func (c *Crew) fetchPairDetailsContext(ctx context.Context, mint string) (TokenC
 		return TokenCandidate{}, false
 	}
 	p := payload.Pairs[bestIdx]
+	mcap := p.MarketCap
+	if !isFinite(mcap) || mcap <= 0 {
+		mcap = p.FDV
+	}
+	if !isFinite(mcap) || mcap < 0 {
+		mcap = 0
+	}
+	fdv := p.FDV
+	if !isFinite(fdv) || fdv < 0 {
+		fdv = 0
+	}
+	volM5 := p.Volume.M5
+	if !isFinite(volM5) || volM5 < 0 {
+		volM5 = 0
+	}
+	volH24 := p.Volume.H24
+	if !isFinite(volH24) || volH24 < 0 {
+		volH24 = 0
+	}
+	chgM5 := p.PriceChange.M5
+	if !isFinite(chgM5) {
+		chgM5 = 0
+	}
+	pairAgeMin := 0.0
+	if p.PairCreatedAt > 0 {
+		ageMs := time.Now().UnixMilli() - p.PairCreatedAt
+		if ageMs > 0 {
+			pairAgeMin = round2(float64(ageMs) / 60000.0)
+		}
+	}
 	return TokenCandidate{
 		Mint:         mint,
 		Symbol:       p.BaseToken.Symbol,
@@ -1088,8 +1223,18 @@ func (c *Crew) fetchPairDetailsContext(ctx context.Context, mint string) (TokenC
 		DEX:          p.DexID,
 		PriceUSD:     bestPrice,
 		LiquidityUSD: p.Liquidity.USD,
+		VolumeM5USD:  round2(volM5),
 		VolumeH1USD:  p.Volume.H1,
+		VolumeH24USD: round2(volH24),
+		ChangeM5Pct:  round2(chgM5),
 		ChangeH1Pct:  p.PriceChange.H1,
+		BuysM5:       p.Txns.M5.Buys,
+		SellsM5:      p.Txns.M5.Sells,
+		BuysH1:       p.Txns.H1.Buys,
+		SellsH1:      p.Txns.H1.Sells,
+		MarketCapUSD: round2(mcap),
+		FDVUSD:       round2(fdv),
+		PairAgeMin:   pairAgeMin,
 		// DataComplete stays false until BOTH on-chain RPC mint check AND RugCheck report succeed.
 		DataComplete: false,
 	}, true
@@ -1111,8 +1256,17 @@ func (c *Crew) generateDemoCandidates() []TokenCandidate {
 			DEX:           "raydium",
 			PriceUSD:      round6(0.0005 + c.rng.Float64()*0.05),
 			LiquidityUSD:  round2(25000 + c.rng.Float64()*140000),
+			VolumeM5USD:   round2(1800 + c.rng.Float64()*18000),
 			VolumeH1USD:   round2(15000 + c.rng.Float64()*200000),
+			ChangeM5Pct:   round2(-4 + c.rng.Float64()*18),
 			ChangeH1Pct:   round2(-10 + c.rng.Float64()*110),
+			BuysM5:        12 + c.rng.Intn(45),
+			SellsM5:       8 + c.rng.Intn(30),
+			BuysH1:        80 + c.rng.Intn(280),
+			SellsH1:       60 + c.rng.Intn(220),
+			MarketCapUSD:  round2(150000 + c.rng.Float64()*2500000),
+			PairAgeMin:    round2(20 + c.rng.Float64()*600),
+			Source:        "demo",
 			MintRevoked:   true,
 			FreezeRevoked: true,
 			LPSafe:        true,
@@ -1123,7 +1277,11 @@ func (c *Crew) generateDemoCandidates() []TokenCandidate {
 		}
 		if good {
 			tc.LiquidityUSD = round2(55000 + c.rng.Float64()*120000)
+			tc.VolumeM5USD = round2(6000 + c.rng.Float64()*22000)
+			tc.ChangeM5Pct = round2(2 + c.rng.Float64()*12)
 			tc.ChangeH1Pct = round2(8 + c.rng.Float64()*45)
+			tc.BuysM5 = 28 + c.rng.Intn(40)
+			tc.SellsM5 = 8 + c.rng.Intn(16)
 			tc.Top10Pct = round2(12 + c.rng.Float64()*10)
 			tc.DevPct = round2(0.5 + c.rng.Float64()*2.0)
 			tc.BundledPct = round2(1.0 + c.rng.Float64()*6.0)
@@ -1190,11 +1348,28 @@ func (c *Crew) runAnalyst(t TokenCandidate) TokenCandidate {
 	if t.Top10Pct <= 18 && t.DevPct <= 2.0 {
 		score += 8
 	}
+	if t.BuysM5 > 0 || t.SellsM5 > 0 {
+		if t.BuysM5 > t.SellsM5 && t.VolumeM5USD >= 3000 {
+			score += 4
+		} else if t.SellsM5 >= 10 && t.SellsM5 > t.BuysM5*2 {
+			score -= 4
+		}
+	}
 	if score > 99 {
 		score = 99
 	}
+	if score < 0 {
+		score = 0
+	}
 	t.Score = score
-	t.AnalystNote = fmt.Sprintf("liq=$%.0fk vol1h=$%.0fk chg1h=+%.1f%%", t.LiquidityUSD/1000, t.VolumeH1USD/1000, t.ChangeH1Pct)
+	note := fmt.Sprintf("liq=$%.0fk vol1h=$%.0fk chg1h=%+.1f%%", t.LiquidityUSD/1000, t.VolumeH1USD/1000, t.ChangeH1Pct)
+	if t.VolumeM5USD > 0 || t.BuysM5 > 0 || t.SellsM5 > 0 {
+		note += fmt.Sprintf(" vol5m=$%.1fk b/s5m=%d/%d", t.VolumeM5USD/1000, t.BuysM5, t.SellsM5)
+	}
+	if t.MarketCapUSD > 0 {
+		note += fmt.Sprintf(" mcap=$%.0fk", t.MarketCapUSD/1000)
+	}
+	t.AnalystNote = note
 	return t
 }
 

@@ -13,6 +13,10 @@ import (
 )
 
 func (c *Crew) chatCompletionContext(ctx context.Context, systemPrompt, userPrompt string, maxTokens int) (string, error) {
+	return c.chatCompletionWithOptions(ctx, systemPrompt, userPrompt, maxTokens, 300, 20*time.Second)
+}
+
+func (c *Crew) chatCompletionWithOptions(ctx context.Context, systemPrompt, userPrompt string, maxTokens, maxRunes int, timeout time.Duration) (string, error) {
 	c.mu.RLock()
 	cfg := c.cfg
 	httpClient := c.httpClient
@@ -30,6 +34,13 @@ func (c *Crew) chatCompletionContext(ctx context.Context, systemPrompt, userProm
 		return "", errors.New("konfigurasi tidak cocok: API key Vercel (vck_...) dipakai pada provider OpenAI-Compatible — ubah Provider AI ke Vercel AI Gateway di Pengaturan")
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/chat/completions"
+
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	if maxRunes <= 0 {
+		maxRunes = 300
+	}
 
 	payload := map[string]any{
 		"model": cfg.LLMModel,
@@ -51,9 +62,9 @@ func (c *Crew) chatCompletionContext(ctx context.Context, systemPrompt, userProm
 	if httpClient != nil {
 		client = *httpClient
 	} else {
-		client = *newMobileHTTPClient(20 * time.Second)
+		client = *newMobileHTTPClient(timeout)
 	}
-	client.Timeout = 20 * time.Second
+	client.Timeout = timeout
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 	var resp *http.Response
@@ -90,20 +101,29 @@ func (c *Crew) chatCompletionContext(ctx context.Context, systemPrompt, userProm
 	var result struct {
 		Choices []struct {
 			Message struct {
-				Content string `json:"content"`
+				Content          string `json:"content"`
+				Reasoning        string `json:"reasoning"`
+				ReasoningContent string `json:"reasoning_content"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&result); err != nil || len(result.Choices) == 0 {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 128*1024)).Decode(&result); err != nil || len(result.Choices) == 0 {
 		return "", errors.New("invalid provider response")
 	}
-	text := strings.Join(strings.Fields(result.Choices[0].Message.Content), " ")
+	rawText := strings.TrimSpace(result.Choices[0].Message.Content)
+	if rawText == "" {
+		rawText = strings.TrimSpace(result.Choices[0].Message.Reasoning)
+	}
+	if rawText == "" {
+		rawText = strings.TrimSpace(result.Choices[0].Message.ReasoningContent)
+	}
+	text := strings.Join(strings.Fields(rawText), " ")
 	if text == "" {
 		return "", errors.New("empty provider response")
 	}
 	runes := []rune(text)
-	if len(runes) > 300 {
-		text = string(runes[:300])
+	if len(runes) > maxRunes {
+		text = string(runes[:maxRunes])
 	}
 	return text, nil
 }
@@ -203,12 +223,20 @@ func (c *Crew) llmAdviceWithContext(ctx context.Context, t TokenCandidate) (stri
 // llmAssessCandidateContext asks the configured LLM API for a structured JSON risk assessment
 // using only verified numeric and on-chain safety metrics (never private keys or raw token descriptions).
 func (c *Crew) llmAssessCandidateContext(ctx context.Context, t TokenCandidate) (LLMAssessment, error) {
-	system := `You are a conservative Solana meme-token risk analyst. Assess the supplied verified numeric metrics only. Reply with compact JSON only: {"verdict":"BUY|CAUTION|AVOID","confidence":0-100,"score_delta":-15..5,"summary":"one short sentence"}.`
+	c.mu.RLock()
+	directive := strings.TrimSpace(c.state.AIStrategyPrompt)
+	c.mu.RUnlock()
+
+	system := `You are a conservative Solana meme-token risk analyst. Assess momentum, buy/sell pressure, liquidity-to-mcap ratio, and on-chain safety using ONLY the supplied verified numeric metrics. Never override deterministic hard rules. Reply with compact JSON only: {"verdict":"BUY|CAUTION|AVOID","confidence":0-100,"score_delta":-15..5,"summary":"one short sentence"}.`
+	if directive != "" {
+		system += " User strategy preference (strictly within safety bounds): " + truncate(directive, 260)
+	}
 	user := fmt.Sprintf(
-		"DeterministicScore=%d; LiquidityUSD=%.2f; Volume1hUSD=%.2f; Change1hPct=%.2f; Top10Pct=%.2f; DevPct=%.2f; BundledPct=%.2f; MintRevoked=%t; FreezeRevoked=%t; LPSafe=%t.",
-		t.Score, t.LiquidityUSD, t.VolumeH1USD, t.ChangeH1Pct, t.Top10Pct, t.DevPct, t.BundledPct, t.MintRevoked, t.FreezeRevoked, t.LPSafe,
+		"Symbol=%s; DeterministicScore=%d; LiquidityUSD=%.2f; MarketCapUSD=%.2f; Volume5mUSD=%.2f; Volume1hUSD=%.2f; Change5mPct=%.2f; Change1hPct=%.2f; Buys5m=%d; Sells5m=%d; Buys1h=%d; Sells1h=%d; PairAgeMin=%.0f; Top10Pct=%.2f; DevPct=%.2f; BundledPct=%.2f; MintRevoked=%t; FreezeRevoked=%t; LPSafe=%t.",
+		t.Symbol, t.Score, t.LiquidityUSD, t.MarketCapUSD, t.VolumeM5USD, t.VolumeH1USD, t.ChangeM5Pct, t.ChangeH1Pct,
+		t.BuysM5, t.SellsM5, t.BuysH1, t.SellsH1, t.PairAgeMin, t.Top10Pct, t.DevPct, t.BundledPct, t.MintRevoked, t.FreezeRevoked, t.LPSafe,
 	)
-	raw, err := c.chatCompletionContext(ctx, system, user, 140)
+	raw, err := c.chatCompletionWithOptions(ctx, system, user, 220, 450, 22*time.Second)
 	if err != nil {
 		return LLMAssessment{}, err
 	}
@@ -266,7 +294,7 @@ func (c *Crew) TestLLMConnectionContext(ctx context.Context) (reply, provider, m
 	provider = cfg.LLMProvider
 	model = cfg.LLMModel
 	start := time.Now()
-	reply, err = c.chatCompletionContext(ctx, "Reply with OK and nothing else.", "ping", 20)
+	reply, err = c.chatCompletionWithOptions(ctx, "Reply with OK and nothing else.", "ping", 120, 120, 22*time.Second)
 	latencyMs = time.Since(start).Milliseconds()
 	return reply, provider, model, latencyMs, err
 }
