@@ -1236,25 +1236,40 @@ func (c *Crew) runExecutor(ctx context.Context, t TokenCandidate) {
 			c.addLogLocked("Executor", "WARN", "Live execution belum aktif: "+reason)
 			return
 		}
-		if c.state.WalletSynced && isFinite(c.state.WalletBalanceUSD) && c.state.WalletBalanceUSD > 0 {
-			liveBase := c.state.LiveEquityUSD
-			if !isFinite(liveBase) || liveBase <= 0 {
-				liveBase = c.state.WalletBalanceUSD
-			}
-			sizeUSD = round2(liveBase * MaxSizePct)
-			spendableSOL := c.state.WalletSolBalance - c.cfg.MinSolForGas
-			if spendableSOL <= 0.0001 {
-				c.addLogLocked("Executor", "WARN", fmt.Sprintf("LIVE BUY %s dilewati: saldo %.6f SOL <= cadangan gas %.4f SOL", t.Symbol, c.state.WalletSolBalance, c.cfg.MinSolForGas))
+		if !c.state.WalletSynced {
+			c.mu.Unlock()
+			c.syncWalletBalanceContext(ctx)
+			c.mu.Lock()
+			if ctx.Err() != nil || c.state.Stopped || c.isStopFilePresent() || len(c.state.OpenPositions) >= MaxOpenPositions {
 				return
 			}
-			solPrice := c.state.WalletSolPriceUSD
-			if !isFinite(solPrice) || solPrice <= 0 {
-				solPrice = 150.0
+			for _, p := range c.state.OpenPositions {
+				if strings.EqualFold(p.Symbol, t.Symbol) || p.Mint == t.Mint {
+					return
+				}
 			}
-			spendableUSD := round2(spendableSOL * solPrice)
-			if sizeUSD > spendableUSD {
-				sizeUSD = spendableUSD
-			}
+		}
+		if !c.state.WalletSynced || !isFinite(c.state.WalletBalanceUSD) {
+			c.addLogLocked("Executor", "WARN", fmt.Sprintf("LIVE BUY %s dilewati: saldo wallet on-chain belum tersinkron (%s)", t.Symbol, c.state.WalletBalanceErr))
+			return
+		}
+		liveBase := c.state.LiveEquityUSD
+		if !isFinite(liveBase) || liveBase <= 0 {
+			liveBase = c.state.WalletBalanceUSD
+		}
+		sizeUSD = round2(liveBase * MaxSizePct)
+		spendableSOL := c.state.WalletSolBalance - c.cfg.MinSolForGas
+		if spendableSOL <= 0.0001 {
+			c.addLogLocked("Executor", "WARN", fmt.Sprintf("LIVE BUY %s dilewati: saldo %.6f SOL <= cadangan gas %.4f SOL", t.Symbol, c.state.WalletSolBalance, c.cfg.MinSolForGas))
+			return
+		}
+		solPrice := c.state.WalletSolPriceUSD
+		if !isFinite(solPrice) || solPrice <= 0 {
+			solPrice = 150.0
+		}
+		spendableUSD := round2(spendableSOL * solPrice)
+		if sizeUSD > spendableUSD {
+			sizeUSD = spendableUSD
 		}
 		if sizeUSD > c.cfg.MaxLiveTradeUSD {
 			sizeUSD = round2(c.cfg.MaxLiveTradeUSD)
