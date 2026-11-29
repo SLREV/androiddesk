@@ -627,13 +627,15 @@ func TestParseSolanaPrivateKeyMultiFormats(t *testing.T) {
 		"hex_64_prefixed": "0x" + hex.EncodeToString(seed),
 	}
 	for name, raw := range cases {
-		parsed, err := parseSolanaPrivateKey(raw)
+		parsedPriv, parsedPub, gotPubB58, err := parseSolanaPrivateKey(raw)
 		if err != nil {
 			t.Fatalf("%s: unexpected parse error: %v", name, err)
 		}
-		gotPub := base58Encode(parsed.Public().(ed25519.PublicKey))
-		if gotPub != expectedPub {
-			t.Fatalf("%s: pubkey mismatch got=%s want=%s", name, gotPub, expectedPub)
+		if len(parsedPriv) != ed25519.PrivateKeySize || len(parsedPub) != ed25519.PublicKeySize {
+			t.Fatalf("%s: unexpected key lengths priv=%d pub=%d", name, len(parsedPriv), len(parsedPub))
+		}
+		if gotPubB58 != expectedPub {
+			t.Fatalf("%s: pubkey mismatch got=%s want=%s", name, gotPubB58, expectedPub)
 		}
 	}
 }
