@@ -599,8 +599,8 @@ func TestWIBTimezoneHelpers(t *testing.T) {
 		t.Fatalf("todayWIB mismatch: %q", today)
 	}
 	got := formatWIBTimestamp("2026-05-01T10:15:30Z")
-	if got != "01 May 17:15:30 WIB" {
-		t.Fatalf("expected 01 May 17:15:30 WIB, got %q", got)
+	if got != "01 May 2026 17:15:30 WIB" {
+		t.Fatalf("expected 01 May 2026 17:15:30 WIB, got %q", got)
 	}
 }
 

@@ -847,19 +847,33 @@ func parseSolanaPrivateKey(input string) (ed25519.PrivateKey, ed25519.PublicKey,
 		}
 	}
 	var raw []byte
+	parseJSONBytes := func(src string) ([]byte, error) {
+		var nums []int
+		if err := json.Unmarshal([]byte(src), &nums); err != nil {
+			return nil, err
+		}
+		out := make([]byte, len(nums))
+		for i, v := range nums {
+			if v < 0 || v > 255 {
+				return nil, fmt.Errorf("byte out of range at index %d: %d", i, v)
+			}
+			out[i] = byte(v)
+		}
+		return out, nil
+	}
 	switch {
 	case strings.HasPrefix(s, "["):
-		var nums []byte
-		if err := json.Unmarshal([]byte(s), &nums); err != nil {
+		var err error
+		raw, err = parseJSONBytes(s)
+		if err != nil {
 			return nil, nil, "", err
 		}
-		raw = nums
 	case strings.Contains(s, ","):
-		var nums []byte
-		if err := json.Unmarshal([]byte("["+s+"]"), &nums); err != nil {
+		var err error
+		raw, err = parseJSONBytes("[" + s + "]")
+		if err != nil {
 			return nil, nil, "", err
 		}
-		raw = nums
 	default:
 		hexCandidate := strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
 		if len(hexCandidate) == 64 || len(hexCandidate) == 128 {
