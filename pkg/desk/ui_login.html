@@ -13,30 +13,43 @@
   p{margin:0;color:#8b949e;font-size:13px;line-height:1.45}
   input{width:100%;padding:10px 12px;border-radius:9px;border:1px solid #26303d;background:#0d1117;color:#e6edf3;font-size:14px}
   button{padding:10px 12px;border-radius:9px;border:0;background:#58a6ff;color:#0d1117;font-weight:700;font-size:14px;cursor:pointer}
+  button:disabled{opacity:.6;cursor:default}
   .err{color:#f85149;font-size:12px;min-height:16px}
 </style>
 </head>
 <body>
 <form class="box" id="f">
-  <h1>🔐 6-Agent Trading Desk</h1>
+  <h1>6-Agent Trading Desk</h1>
   <p>Masukkan token akses dari terminal saat dashboard dijalankan, atau buka URL dengan <code>?token=...</code>.</p>
-  <input id="tok" type="password" placeholder="Token akses" autocomplete="current-password" required>
-  <button type="submit">Masuk</button>
+  <input id="tok" type="password" placeholder="Token akses" autocomplete="off" required>
+  <button type="submit" id="btn">Masuk</button>
   <div class="err" id="err"></div>
 </form>
 <script>
 document.getElementById("f").onsubmit = async (e) => {
   e.preventDefault();
   const err = document.getElementById("err");
+  const btn = document.getElementById("btn");
   err.textContent = "";
   const token = document.getElementById("tok").value.trim();
-  const r = await fetch("/api/auth", {
-    method: "POST",
-    headers: {"content-type": "application/json", "x-desk-csrf": "1"},
-    body: JSON.stringify({token})
-  });
-  if (r.ok) { location.replace("/"); return; }
-  err.textContent = "Token tidak valid.";
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/auth", {
+      method: "POST",
+      headers: {"content-type": "application/json", "x-desk-csrf": "1"},
+      body: JSON.stringify({token})
+    });
+    if (r.ok) { location.replace("/"); return; }
+    if (r.status === 429) {
+      err.textContent = "Terlalu banyak percobaan gagal. Coba lagi dalam 1 menit.";
+    } else {
+      err.textContent = "Token tidak valid.";
+    }
+  } catch (_) {
+    err.textContent = "Gagal terhubung ke server dashboard.";
+  } finally {
+    btn.disabled = false;
+  }
 };
 </script>
 </body>

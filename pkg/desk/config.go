@@ -2,27 +2,46 @@ package desk
 
 import (
 	"bufio"
+	"errors"
+	"fmt"
+	"math"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
 
 const (
-	LiveConfirmPhrase      = "I_UNDERSTAND_REAL_MONEY"
-	EquityStartUSD         = 150.0
-	MaxSizePct             = 0.08
-	MaxOpenPositions       = 3
-	StopPct                = -6.0
-	TakeHalfAtPct          = 100.0
-	MaxHoldHours           = 4.0
-	DayStopPct             = -15.0
-	MinAnalystScore        = 70
-	DexScreenerBoostsURL   = "https://api.dexscreener.com/token-boosts/latest/v1"
-	DexScreenerPairsURL    = "https://api.dexscreener.com/latest/dex/tokens/"
-	JupiterQuoteURL        = "https://lite-api.jup.ag/swap/v1/quote"
-	SolMint                = "So11111111111111111111111111111111111111112"
-	UsdcMint               = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+	LiveConfirmPhrase    = "I_UNDERSTAND_REAL_MONEY"
+	EquityStartUSD       = 150.0
+	MaxSizePct           = 0.08
+	MaxOpenPositions     = 3
+	StopPct              = -6.0
+	TakeHalfAtPct        = 100.0
+	MaxHoldHours         = 4.0
+	DayStopPct           = -15.0
+	MinAnalystScore      = 70
+	DefaultIntervalSec   = 8.0
+	MinIntervalSec       = 2.0
+	MaxIntervalSec       = 86400.0
+	DefaultCooldownSec   = 300.0
+	MaxCooldownSec       = 86400.0
+	DefaultPort            = 8789
+	DefaultTxConfirmSec    = 45
+	MinTxConfirmSec        = 10
+	MaxTxConfirmSec        = 180
+	DefaultMaxPriceImpact  = 5.0
+	MinLiveSolForGas       = 0.005
+	MaxLiveTradeCapUSD     = 10000.0
+	MaxEnvFileBytes        = 65536
+	DexScreenerBoostsURL = "https://api.dexscreener.com/token-boosts/latest/v1"
+	DexScreenerPairsURL  = "https://api.dexscreener.com/latest/dex/tokens/"
+	JupiterQuoteURL      = "https://lite-api.jup.ag/swap/v1/quote"
+	SolMint              = "So11111111111111111111111111111111111111112"
+	UsdcMint             = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+	VercelGatewayBaseURL = "https://ai-gateway.vercel.sh/v1"
 )
 
 // TrailLevel defines a (peak_gain_pct, stop_floor_pct) trailing stop tier.
@@ -41,6 +60,7 @@ var TrailLevels = []TrailLevel{
 // Config holds runtime settings loaded from external .env and environment variables.
 type Config struct {
 	DataDir             string
+	EnvPath             string
 	EnvFilesLoaded      []string
 	ExecutionMode       string // "paper", "dryrun", or "live"
 	Paper               bool
@@ -50,6 +70,10 @@ type Config struct {
 	GrokModel           string
 	GrokCooldownSec     float64
 	XAIAPIKey           string
+	AIGatewayAPIKey     string
+	DirectLLMAPIKey     string
+	LLMProvider         string
+	LLMGate             string // "advisory" or "veto"
 	LLMBaseURL          string
 	LLMModel            string
 	LLMAPIKey           string
@@ -62,37 +86,147 @@ type Config struct {
 	SolanaPublicKey     string
 	SolanaPrivateKey    string
 	JupiterSwapURL      string
+	RugCheckBaseURL     string
 	SlippageBps         int
 	PriorityFeeLamports int
+	TxConfirmTimeoutSec int
+	MaxPriceImpactPct   float64
 }
 
-// LoadDotEnvFile loads KEY=VALUE pairs from a .env file without overriding existing env vars.
+// ValidateHTTPSURL enforces an HTTPS endpoint with a non-empty host and no credentials, query, or fragment.
+func ValidateHTTPSURL(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("empty URL")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("endpoint must be a valid HTTPS URL without query or credentials")
+	}
+	return u, nil
+}
+
+// ValidateHTTPSRPCURL enforces an HTTPS RPC URL with a non-empty host and no userinfo/fragment.
+// Query parameters (e.g. Helius ?api-key=...) are allowed because RPC requests POST directly to the URL.
+func ValidateHTTPSRPCURL(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("empty URL")
+	}
+	if strings.ContainsAny(trimmed, "\r\n\x00") {
+		return nil, errors.New("invalid characters in URL")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
+		return nil, errors.New("SOLANA_RPC_URL must be a valid HTTPS URL without userinfo or fragment")
+	}
+	return u, nil
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func parseFiniteFloat(raw string, fallback float64) float64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return fallback
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || !isFinite(v) {
+		return fallback
+	}
+	return v
+}
+
+func clampIntervalSec(v float64) float64 {
+	if !isFinite(v) || v <= 0 {
+		return DefaultIntervalSec
+	}
+	if v < MinIntervalSec {
+		return MinIntervalSec
+	}
+	if v > MaxIntervalSec {
+		return MaxIntervalSec
+	}
+	return v
+}
+
+func clampCooldownSec(v float64) float64 {
+	if !isFinite(v) || v < 0 {
+		return DefaultCooldownSec
+	}
+	if v > MaxCooldownSec {
+		return MaxCooldownSec
+	}
+	return v
+}
+
+func parseDotEnvValue(raw string) string {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return ""
+	}
+	if val[0] == '"' || val[0] == '\'' {
+		quote := val[0]
+		if end := strings.IndexByte(val[1:], quote); end >= 0 {
+			inner := val[1 : end+1]
+			rest := strings.TrimSpace(val[end+2:])
+			if rest == "" || strings.HasPrefix(rest, "#") {
+				return inner
+			}
+		}
+	}
+	if i := strings.Index(val, " #"); i >= 0 {
+		val = strings.TrimSpace(val[:i])
+	}
+	return val
+}
+
 func readDotEnvFile(path string) (map[string]string, error) {
- f, err := os.Open(path)
- if err != nil { return nil, err }
- defer f.Close()
- values := map[string]string{}
- scanner := bufio.NewScanner(f)
- for scanner.Scan() {
-  line := strings.TrimSpace(scanner.Text())
-  if line == "" || strings.HasPrefix(line, "#") { continue }
-  line = strings.TrimPrefix(line, "export ")
-  idx := strings.IndexByte(line, '=')
-  if idx <= 0 { continue }
-  key, val := strings.TrimSpace(line[:idx]), strings.TrimSpace(line[idx+1:])
-  if !isValidEnvKey(key) { continue }
-  if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) { val = val[1:len(val)-1] } else if i := strings.Index(val, " #"); i >= 0 { val = strings.TrimSpace(val[:i]) }
-  values[key] = val
- }
- return values, scanner.Err()
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	values := map[string]string{}
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 4096), 128*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		idx := strings.IndexByte(line, '=')
+		if idx <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:idx])
+		if !isValidEnvKey(key) {
+			continue
+		}
+		val := parseDotEnvValue(line[idx+1:])
+		if strings.ContainsAny(val, "\r\n\x00") {
+			continue
+		}
+		values[key] = val
+	}
+	return values, scanner.Err()
 }
 
 // LoadDotEnvFile is retained for callers that explicitly want process environment mutation.
 func LoadDotEnvFile(path string) bool {
- values, err := readDotEnvFile(path)
- if err != nil { return false }
- for key, val := range values { if _, exists := os.LookupEnv(key); !exists { _ = os.Setenv(key, val) } }
- return true
+	values, err := readDotEnvFile(path)
+	if err != nil {
+		return false
+	}
+	for key, val := range values {
+		if _, exists := os.LookupEnv(key); !exists {
+			_ = os.Setenv(key, val)
+		}
+	}
+	return true
 }
 
 func isValidEnvKey(k string) bool {
@@ -110,19 +244,131 @@ func isValidEnvKey(k string) bool {
 	return true
 }
 
-// LoadConfig loads external .env files (next to executable, cwd, or explicit envPath) and builds Config.
+// UpdateDotEnvFile updates or removes specific KEY=VALUE pairs in a .env file atomically
+// while preserving comments, formatting, and untouched keys.
+func UpdateDotEnvFile(path string, updates map[string]string, removals []string) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("env file path is not configured")
+	}
+	removeSet := make(map[string]bool, len(removals))
+	for _, k := range removals {
+		if !isValidEnvKey(k) {
+			return fmt.Errorf("invalid env key: %q", k)
+		}
+		removeSet[k] = true
+	}
+	cleanUpdates := make(map[string]string, len(updates))
+	for k, v := range updates {
+		if !isValidEnvKey(k) {
+			return fmt.Errorf("invalid env key: %q", k)
+		}
+		if strings.ContainsAny(v, "\r\n\x00") {
+			return fmt.Errorf("invalid control character in value for %s", k)
+		}
+		if !removeSet[k] {
+			cleanUpdates[k] = v
+		}
+	}
+
+	var existingLines []string
+	if data, err := os.ReadFile(path); err == nil {
+		if len(data) > MaxEnvFileBytes {
+			return errors.New("existing .env file exceeds 64 KB limit")
+		}
+		text := strings.ReplaceAll(string(data), "\r\n", "\n")
+		existingLines = strings.Split(text, "\n")
+		for len(existingLines) > 0 && existingLines[len(existingLines)-1] == "" {
+			existingLines = existingLines[:len(existingLines)-1]
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	written := make(map[string]bool, len(cleanUpdates))
+	outLines := make([]string, 0, len(existingLines)+len(cleanUpdates))
+	for _, rawLine := range existingLines {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			candidate := strings.TrimSpace(strings.TrimPrefix(trimmed, "export "))
+			if idx := strings.IndexByte(candidate, '='); idx > 0 {
+				key := strings.TrimSpace(candidate[:idx])
+				if removeSet[key] {
+					continue
+				}
+				if newVal, ok := cleanUpdates[key]; ok {
+					if !written[key] {
+						outLines = append(outLines, formatEnvLine(key, newVal))
+						written[key] = true
+					}
+					continue
+				}
+			}
+		}
+		outLines = append(outLines, rawLine)
+	}
+
+	remainingKeys := make([]string, 0, len(cleanUpdates))
+	for k := range cleanUpdates {
+		if !written[k] {
+			remainingKeys = append(remainingKeys, k)
+		}
+	}
+	sort.Strings(remainingKeys)
+	for _, k := range remainingKeys {
+		outLines = append(outLines, formatEnvLine(k, cleanUpdates[k]))
+	}
+
+	content := strings.Join(outLines, "\n")
+	if content != "" {
+		content += "\n"
+	}
+	if len(content) > MaxEnvFileBytes {
+		return errors.New("updated .env exceeds 64 KB limit")
+	}
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func formatEnvLine(key, val string) string {
+	if strings.Contains(val, " #") || strings.HasPrefix(val, " ") || strings.HasSuffix(val, " ") {
+		if !strings.Contains(val, "\"") {
+			return fmt.Sprintf("%s=%q", key, val)
+		}
+	}
+	return key + "=" + val
+}
+
+// LoadConfig loads external .env files (explicit envPath, or next to executable/cwd when envPath is empty) and builds Config.
 func LoadConfig(envPath string) *Config {
 	var candidates []string
-	if envPath != "" {
-		candidates = append(candidates, envPath)
-	}
-	if exe, err := os.Executable(); err == nil {
-		exeDir := filepath.Dir(exe)
-		candidates = append(candidates, filepath.Join(exeDir, ".env"))
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		candidates = append(candidates, filepath.Join(cwd, ".env"))
-		candidates = append(candidates, filepath.Join(cwd, "desk", ".env"))
+	resolvedEnvPath := ""
+	if strings.TrimSpace(envPath) != "" {
+		abs, err := filepath.Abs(envPath)
+		if err != nil {
+			abs = envPath
+		}
+		resolvedEnvPath = abs
+		candidates = append(candidates, abs)
+	} else {
+		if exe, err := os.Executable(); err == nil {
+			exeDir := filepath.Dir(exe)
+			candidates = append(candidates, filepath.Join(exeDir, ".env"))
+		}
+		if cwd, err := os.Getwd(); err == nil {
+			candidates = append(candidates, filepath.Join(cwd, ".env"))
+			candidates = append(candidates, filepath.Join(cwd, "desk", ".env"))
+		}
 	}
 
 	seen := map[string]bool{}
@@ -138,18 +384,40 @@ func LoadConfig(envPath string) *Config {
 		}
 		seen[abs] = true
 		if fileValues, err := readDotEnvFile(abs); err == nil {
-            loaded = append(loaded, abs)
-            for k, v := range fileValues { if _, exists := values[k]; !exists { values[k] = v } }
-        }
+			loaded = append(loaded, abs)
+			if resolvedEnvPath == "" {
+				resolvedEnvPath = abs
+			}
+			for k, v := range fileValues {
+				if _, exists := values[k]; !exists {
+					values[k] = v
+				}
+			}
+		}
 	}
 
 	lookup := func(key string) string {
-        if value, ok := os.LookupEnv(key); ok { return value }
-        return values[key]
-    }
-    getEnv := func(key, fallback string) string { if v := strings.TrimSpace(lookup(key)); v != "" { return v }; return fallback }
-    getEnvFloat := func(key string, fallback float64) float64 { if v, err := strconv.ParseFloat(strings.TrimSpace(lookup(key)), 64); err == nil { return v }; return fallback }
-    getEnvInt := func(key string, fallback int) int { if v, err := strconv.Atoi(strings.TrimSpace(lookup(key))); err == nil { return v }; return fallback }
+		if value, ok := os.LookupEnv(key); ok {
+			return value
+		}
+		return values[key]
+	}
+	getEnv := func(key, fallback string) string {
+		if v := strings.TrimSpace(lookup(key)); v != "" {
+			return v
+		}
+		return fallback
+	}
+	getEnvFloat := func(key string, fallback float64) float64 {
+		return parseFiniteFloat(lookup(key), fallback)
+	}
+	getEnvInt := func(key string, fallback int) int {
+		if v, err := strconv.Atoi(strings.TrimSpace(lookup(key))); err == nil {
+			return v
+		}
+		return fallback
+	}
+
 	defaultDataDir := "data"
 	if exe, err := os.Executable(); err == nil {
 		defaultDataDir = filepath.Join(filepath.Dir(exe), "data")
@@ -159,48 +427,124 @@ func LoadConfig(envPath string) *Config {
 	if execMode != "live" && execMode != "dryrun" {
 		execMode = "paper"
 	}
+
 	// The Vercel preset has a fixed endpoint and a separate credential. This
 	// prevents a leftover xAI key or custom base URL from being reused there.
 	provider := strings.ToLower(getEnv("DESK_LLM_PROVIDER", "openai-compatible"))
+	directLLMKey := strings.TrimSpace(lookup("DESK_LLM_API_KEY"))
+	xaiKey := strings.TrimSpace(lookup("XAI_API_KEY"))
+	aiGatewayKey := strings.TrimSpace(lookup("AI_GATEWAY_API_KEY"))
+
 	llmBaseURL := getEnv("DESK_LLM_BASE_URL", "https://api.x.ai/v1")
 	llmModel := getEnv("DESK_LLM_MODEL", getEnv("DESK_GROK_MODEL", "grok-4.7"))
-	llmAPIKey := getEnv("DESK_LLM_API_KEY", strings.TrimSpace(lookup("XAI_API_KEY")))
+	llmAPIKey := directLLMKey
+	if llmAPIKey == "" {
+		llmAPIKey = xaiKey
+	}
 	switch provider {
 	case "vercel":
-		llmBaseURL = "https://ai-gateway.vercel.sh/v1"
+		llmBaseURL = VercelGatewayBaseURL
 		llmModel = getEnv("DESK_LLM_MODEL", "openai/gpt-4o-mini")
-		llmAPIKey = strings.TrimSpace(lookup("AI_GATEWAY_API_KEY"))
+		llmAPIKey = aiGatewayKey
 	case "openai-compatible":
 		// Keep the existing custom endpoint and xAI fallback behavior.
 	default:
 		// Reject misspelled providers rather than routing a key to the wrong host.
 		llmBaseURL, llmAPIKey = "", ""
 	}
+
+	port := getEnvInt("DESK_PORT", DefaultPort)
+	if port < 0 || port > 65535 {
+		port = DefaultPort
+	}
+
+	maxLiveTradeUSD := getEnvFloat("DESK_MAX_LIVE_TRADE_USD", 2.0)
+	if maxLiveTradeUSD <= 0 {
+		maxLiveTradeUSD = 2.0
+	} else if maxLiveTradeUSD > MaxLiveTradeCapUSD {
+		maxLiveTradeUSD = MaxLiveTradeCapUSD
+	}
+	minSolForGas := getEnvFloat("DESK_MIN_SOL_FOR_GAS", 0.01)
+	if minSolForGas < 0 {
+		minSolForGas = 0.01
+	}
+
+	slippageBps := getEnvInt("DESK_SLIPPAGE_BPS", 150)
+	if slippageBps < 1 {
+		slippageBps = 1
+	} else if slippageBps > 5000 {
+		slippageBps = 5000
+	}
+
+	priorityFee := getEnvInt("DESK_PRIORITY_FEE_LAMPORTS", 50000)
+	if priorityFee < 0 {
+		priorityFee = 0
+	} else if priorityFee > 10000000 {
+		priorityFee = 10000000
+	}
+
+	txConfirmSec := getEnvInt("DESK_TX_CONFIRM_TIMEOUT_SEC", DefaultTxConfirmSec)
+	if txConfirmSec < MinTxConfirmSec {
+		txConfirmSec = MinTxConfirmSec
+	} else if txConfirmSec > MaxTxConfirmSec {
+		txConfirmSec = MaxTxConfirmSec
+	}
+
+	maxPriceImpact := getEnvFloat("DESK_MAX_PRICE_IMPACT_PCT", DefaultMaxPriceImpact)
+	if maxPriceImpact < 0.5 {
+		maxPriceImpact = 0.5
+	} else if maxPriceImpact > 25.0 {
+		maxPriceImpact = 25.0
+	}
+
+	llmGate := strings.ToLower(strings.TrimSpace(getEnv("DESK_LLM_GATE", "advisory")))
+	if llmGate != "veto" {
+		llmGate = "advisory"
+	}
+
+	dataDir := getEnv("DESK_DATA_DIR", defaultDataDir)
+	if resolvedEnvPath == "" {
+		resolvedEnvPath = filepath.Join(dataDir, ".env")
+	}
+
+	rugCheckURL := strings.TrimSpace(lookup("DESK_RUGCHECK_BASE_URL"))
+	if rugCheckURL == "" {
+		rugCheckURL = getEnv("DESK_RUGCHECK_URL", DefaultRugCheckBaseURL)
+	}
+
 	cfg := &Config{
-		DataDir:             getEnv("DESK_DATA_DIR", defaultDataDir),
+		DataDir:             dataDir,
+		EnvPath:             resolvedEnvPath,
 		EnvFilesLoaded:      loaded,
 		ExecutionMode:       execMode,
 		Paper:               execMode != "live",
 		LiveConfirm:         strings.TrimSpace(lookup("DESK_LIVE_CONFIRM")),
-		MaxLiveTradeUSD:     getEnvFloat("DESK_MAX_LIVE_TRADE_USD", 5.0),
-		MinSolForGas:        getEnvFloat("DESK_MIN_SOL_FOR_GAS", 0.01),
+		MaxLiveTradeUSD:     maxLiveTradeUSD,
+		MinSolForGas:        minSolForGas,
 		GrokModel:           getEnv("DESK_GROK_MODEL", "grok-4.7"),
-		GrokCooldownSec:     getEnvFloat("DESK_GROK_COOLDOWN_SEC", 0.0),
-		XAIAPIKey:           strings.TrimSpace(lookup("XAI_API_KEY")),
-        LLMEnabled:          strings.EqualFold(getEnv("DESK_LLM_ENABLED", "false"), "true"),
-        LLMBaseURL:          llmBaseURL,
-        LLMModel:            llmModel,
-        LLMAPIKey:           llmAPIKey,
+		GrokCooldownSec:     clampCooldownSec(getEnvFloat("DESK_GROK_COOLDOWN_SEC", DefaultCooldownSec)),
+		XAIAPIKey:           xaiKey,
+		AIGatewayAPIKey:     aiGatewayKey,
+		DirectLLMAPIKey:     directLLMKey,
+		LLMProvider:         provider,
+		LLMGate:             llmGate,
+		LLMEnabled:          strings.EqualFold(getEnv("DESK_LLM_ENABLED", "false"), "true"),
+		LLMBaseURL:          llmBaseURL,
+		LLMModel:            llmModel,
+		LLMAPIKey:           llmAPIKey,
 		Bind:                getEnv("DESK_BIND", "127.0.0.1"),
-		Port:                getEnvInt("DESK_PORT", 8788),
+		Port:                port,
 		Mode:                strings.ToLower(getEnv("DESK_MODE", "demo")),
-		IntervalSec:         getEnvFloat("DESK_INTERVAL_SEC", 8.0),
+		IntervalSec:         clampIntervalSec(getEnvFloat("DESK_INTERVAL_SEC", DefaultIntervalSec)),
 		SolanaRPCURL:        strings.TrimSpace(lookup("SOLANA_RPC_URL")),
 		SolanaPublicKey:     strings.TrimSpace(lookup("SOLANA_PUBLIC_KEY")),
 		SolanaPrivateKey:    strings.TrimSpace(lookup("SOLANA_PRIVATE_KEY")),
 		JupiterSwapURL:      getEnv("DESK_JUPITER_SWAP_URL", "https://lite-api.jup.ag/swap/v1/swap"),
-		SlippageBps:         getEnvInt("DESK_SLIPPAGE_BPS", 150),
-		PriorityFeeLamports: getEnvInt("DESK_PRIORITY_FEE_LAMPORTS", 50000),
+		RugCheckBaseURL:     rugCheckURL,
+		SlippageBps:         slippageBps,
+		PriorityFeeLamports: priorityFee,
+		TxConfirmTimeoutSec: txConfirmSec,
+		MaxPriceImpactPct:   maxPriceImpact,
 	}
 	if cfg.Mode != "live" {
 		cfg.Mode = "demo"
@@ -208,37 +552,37 @@ func LoadConfig(envPath string) *Config {
 	return cfg
 }
 
-// IsLiveExecutionArmed checks the double-lock safety guard.
+// IsLiveExecutionArmed verifies the full multi-layer safety lock required before any
+// real-money Solana swap can be signed and broadcast on-chain.
 func (c *Config) IsLiveExecutionArmed() (bool, string) {
- return false, "Live trading dinonaktifkan: validasi keamanan dan transaksi belum memadai. Gunakan paper/dryrun."
+	if c == nil {
+		return false, "Konfigurasi tidak tersedia"
+	}
+	if c.ExecutionMode != "live" {
+		return false, fmt.Sprintf("Mode eksekusi=%s (bukan live)", c.ExecutionMode)
+	}
+	if c.LiveConfirm != LiveConfirmPhrase {
+		return false, "DESK_LIVE_CONFIRM belum diisi " + LiveConfirmPhrase
+	}
+	if c.Mode != "live" {
+		return false, "DESK_MODE harus live untuk eksekusi on-chain"
+	}
+	if _, err := ValidateHTTPSRPCURL(c.SolanaRPCURL); err != nil {
+		return false, "SOLANA_RPC_URL harus berupa URL HTTPS yang valid"
+	}
+	if _, _, _, err := parseSolanaPrivateKey(c.SolanaPrivateKey); err != nil {
+		return false, "SOLANA_PRIVATE_KEY belum diset atau tidak valid"
+	}
+	if !isFinite(c.MaxLiveTradeUSD) || c.MaxLiveTradeUSD <= 0 {
+		return false, "DESK_MAX_LIVE_TRADE_USD harus > 0"
+	}
+	if !isFinite(c.MinSolForGas) || c.MinSolForGas < MinLiveSolForGas {
+		return false, fmt.Sprintf("DESK_MIN_SOL_FOR_GAS minimal %.3f SOL", MinLiveSolForGas)
+	}
+	return true, fmt.Sprintf("LIVE ARMED (cap $%.2f/trade · min gas %.3f SOL)", c.MaxLiveTradeUSD, c.MinSolForGas)
 }
 
 func (c *Config) StopFilePath() string  { return filepath.Join(c.DataDir, "STOP") }
 func (c *Config) StateFilePath() string { return filepath.Join(c.DataDir, "state.json") }
 func (c *Config) LogFilePath() string   { return filepath.Join(c.DataDir, "desk_log.jsonl") }
 func (c *Config) TokenFilePath() string { return filepath.Join(c.DataDir, ".auth_token") }
-
-func getEnv(key, fallback string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		return v
-	}
-	return fallback
-}
-
-func getEnvFloat(key string, fallback float64) float64 {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			return f
-		}
-	}
-	return fallback
-}
-
-func getEnvInt(key string, fallback int) int {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		}
-	}
-	return fallback
-}

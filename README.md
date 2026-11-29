@@ -1,58 +1,44 @@
-# Android Desk
+# Android Desk · 6-Agent Solana Trading Desk
 
-Android app with a local Go dashboard. **This is experimental and not suitable for real-money trading.** Live buys and sells are disabled; existing live positions require manual management and reconciliation outside the app. The live market feed lacks authority, LP-lock and holder data, so its candidates fail the safety filter. Demo data is not substituted when the live feed fails. Paper and dry-run are simulations, not proof that real trades would succeed.
+Android app + local Go 6-agent Solana trading desk (**Scout → Filter → Analyst → Executor → Risk → Logger**) with automated on-chain Jupiter v6 execution, fail-closed on-chain token safety checks, and structured LLM API risk gating.
+
+> **High-risk experimental software:** Automated on-chain meme-token trading can lose 100% of allocated funds due to volatility, MEV, rug pulls, RPC outages, or mobile background restrictions. Always test in `paper` / `dryrun` first and use a dedicated **burner wallet** with a strict `DESK_MAX_LIVE_TRADE_USD` cap.
+
+## 6-Agent On-Chain Pipeline
+
+1. **Scout**: Scans live Solana pairs from DexScreener and verifies every candidate passing liquidity/momentum thresholds against **both** Solana RPC (`getAccountInfo` `jsonParsed` — classic SPL Token program, revoked mint & freeze authorities, positive supply) and **RugCheck HTTPS API** (non-rugged, `>=90%` LP locked/burned, non-AMM top-10, dev & insider distribution). Any incomplete or unreachable check fails **closed** (`DataComplete=false`).
+2. **Filter**: Enforces 8 deterministic fail-closed rules (`liq >= $40k`, mint/freeze revoked, LP burned/locked, `top10 <= 25%`, `dev <= 3%`, `bundled <= 10%`, `1h change <= +80%`, complete data).
+3. **Analyst + LLM API Gate**: Scores survivors (`70+` gate) and optionally calls an HTTPS OpenAI-compatible or Vercel AI Gateway LLM (`DESK_LLM_GATE=advisory` for structured logging or `DESK_LLM_GATE=veto` for bounded `ScoreDelta [-15, +5]` and fail-closed `AVOID` veto). Respects `DESK_GROK_COOLDOWN_SEC` and emergency `STOP`.
+4. **Executor**: Supports `paper`, `dryrun` (Jupiter quote + `simulateTransaction`), and `live` on-chain execution protected by a **6-condition double-lock** (`IsLiveExecutionArmed`):
+   - `DESK_EXECUTION_MODE=live`
+   - `DESK_LIVE_CONFIRM=I_UNDERSTAND_REAL_MONEY`
+   - `DESK_MODE=live`
+   - Valid HTTPS `SOLANA_RPC_URL` (supports provider query keys such as Helius `?api-key=...`)
+   - Valid Ed25519 `SOLANA_PRIVATE_KEY`
+   - `DESK_MAX_LIVE_TRADE_USD > 0` and `DESK_MIN_SOL_FOR_GAS >= 0.005`
+   Before signing, every Solana Legacy or Versioned (v0) transaction is parsed and verified in pure Go (`pkg/desk/solana_tx.go`): fee payer must match the wallet pubkey, top-level programs must be on the strict allowlist (including a mandatory Jupiter v6 instruction), cumulative `SystemProgram` SOL outflow must stay within `lamports + 0.05 SOL` rent buffer, non-allowlisted System opcodes and SPL `SetAuthority` are rejected, preflight `simulateTransaction` must succeed, and `getSignatureStatuses` + SPL token balance reconciliation confirm the fill.
+5. **Risk**: Continuously monitors open positions with hard stop (`-6%`), tiered trailing stop, max hold (`4h`), automated on-chain **Take-Half** at `+100%`, automated on-chain exit, manual close (`POST /api/control` `close_position`), and `-15%` daily circuit breaker (`STOP`). Unconfirmed live sells keep positions open for retry rather than dropping real balances.
+6. **Logger**: Persists atomic `state.json` and rotated `desk_log.jsonl` audit trails and broadcasts real-time SSE updates.
 
 ## Build APK
 
-GitHub Actions builds on pull requests, pushes to `main`, and manual dispatch. Download the **GrokBotDesk-APK** artifact from a successful workflow run; it contains `app-debug.apk`, a debug-signed APK, not a signed release. The workflow also compiles an Android instrumentation test APK, but does not run it on an emulator.
+GitHub Actions builds on pull requests, pushes to `main`, and manual dispatch (`go vet ./...`, `go test -race ./...`, `./scripts/build-apk.sh`, unit tests & APK artifacts).
 
-For a local build on Linux/macOS, install Go 1.24, Java 17, Gradle 8.7, Android SDK platform 34, Android NDK, and the Android command-line tools. Set `ANDROID_HOME` (and, if necessary, `ANDROID_NDK_HOME`), then run:
+For a local build on Linux/macOS, install Go 1.24, Java 17, Gradle 8.7, Android SDK platform 34, Android NDK, and Android command-line tools. Set `ANDROID_HOME` (and `ANDROID_NDK_HOME` if needed), then run:
 
 ```sh
-go test ./...
+go vet ./...
+go test -race ./...
 ./scripts/build-apk.sh
 ```
 
-The script installs a pinned gomobile version, builds the Go AAR in a temporary module, and builds the APK at `android-app/app/build/outputs/apk/debug/app-debug.apk`. Dependencies need network access. To run the instrumentation test on a connected emulator/device, after building run `cd android-app && gradle connectedDebugAndroidTest`.
+## Gear Icon (⚙) Settings & Diagnostics
 
-## Foreground service
+Tap the gear icon (**⚙**) in the Android top bar or Web Dashboard header to manage `.env` across **Desk & Live**, **API LLM**, and **Wallet & RPC**:
+- **API LLM**: Supports OpenAI, xAI, custom HTTPS OpenAI-compatible endpoints, and the **Vercel AI Gateway** preset (`https://ai-gateway.vercel.sh/v1`), with an instant **Tes Koneksi AI** (`POST /api/llm/test`) button.
+- **Wallet & RPC**: Checks live SOL balance, signer readiness, and exact 6-lock status via **Cek Saldo & Status Wallet** (`GET /api/wallet`).
+- **Security**: API keys and `SOLANA_PRIVATE_KEY` are never returned to the browser, stored in app-private storage with Android cloud/D2D backups disabled, protected by `FLAG_SECURE`, CSRF/Origin checks, rate-limited auth, and `127.0.0.1`-only cleartext network policy.
 
-Open the app and tap **Mulai layanan**. The foreground notification remains visible while the desk is active, including after the app's screen closes; use **Hentikan** in the app or notification to stop it. Allow notifications on Android 13+ so the notification is visible in the notification drawer (the service can run without that permission). Saving settings reloads the running desk; otherwise settings apply on the next start. The app attempts to restart a previously enabled service after reboot, and uses Android's sticky restart after ordinary process termination. An explicit stop disables reboot restart.
+## Foreground Service & Limitations
 
-This is **not a 24/7 guarantee**: Android or device vendors can restrict or kill foreground services, Doze can delay timers and network, reboot/background-start restrictions may block restart, and force-stop or the Android active-apps stop control may prevent automatic recovery. Android 15+ may also restrict data-sync services, particularly for apps targeting newer SDKs. If it stops, open the app and start it again. Battery optimization settings can affect behavior; no wake lock or battery-optimization exemption is requested. Continuous operation uses battery, data and potentially paid LLM calls. Do not rely on this app for time-critical or real-money position monitoring.
-
-## Android configuration
-
-Tap **Pengaturan .env / AI**, edit one `KEY=VALUE` per line, and save to restart the desk. See `.env.example`. Configuration is stored in app-private storage, not encrypted separately; Android backup and screenshots are disabled. Never use a valuable wallet or share your API keys. An existing external `.env` is copied to private storage on first use; delete the old external copy yourself. New versions store dashboard state in private storage; old external state is not automatically migrated.
-
-## Optional AI advice
-
-The previous xAI configuration did not actually make AI requests. Enable the new optional integration using:
-
-```dotenv
-DESK_LLM_ENABLED=true
-DESK_LLM_BASE_URL=https://api.openai.com/v1
-DESK_LLM_MODEL=gpt-4o-mini
-DESK_LLM_API_KEY=your-provider-key
-```
-
-Use any HTTPS provider supporting the OpenAI-compatible `POST /v1/chat/completions` API, such as xAI, OpenAI, or another compatible service (set its base URL and model). Native Anthropic/Gemini APIs are not supported unless accessed through a compatible gateway. `XAI_API_KEY` and `DESK_GROK_MODEL` are fallback settings. API use may be billed by your provider. Once per cycle, if a candidate passes the filter, the app sends only numeric market metrics and records a short advisory in the log; the response never changes scores or trading decisions. Failures leave deterministic behavior unchanged. Live candidates currently fail the filter pending verified safety data, so advice is normally generated only in demo mode.
-
-### Vercel AI Gateway
-
-In Android settings tap **Pakai Vercel AI Gateway**, enter your Vercel AI Gateway API key in `AI_GATEWAY_API_KEY`, choose a model if desired, and save. The button enables advice and replaces the selected model with `openai/gpt-4o-mini`; other `.env` settings are retained. Alternatively, configure manually:
-
-```dotenv
-DESK_LLM_PROVIDER=vercel
-DESK_LLM_ENABLED=true
-DESK_LLM_MODEL=openai/gpt-4o-mini
-AI_GATEWAY_API_KEY=your-vercel-ai-gateway-key
-```
-
-The preset uses Vercel's fixed HTTPS endpoint `https://ai-gateway.vercel.sh/v1/chat/completions`, with a Gateway API key as a bearer token. It ignores `DESK_LLM_BASE_URL`, `DESK_LLM_API_KEY` and `XAI_API_KEY` so switching providers does not send an old provider's key to Vercel. Models use Vercel's `provider/model` IDs; availability and pricing depend on your Vercel account. See the [Vercel Chat Completions documentation](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions) and [model catalog](https://vercel.com/ai-gateway/models). No Vercel deployment is required.
-
-To use xAI or a custom OpenAI-compatible endpoint again, remove `DESK_LLM_PROVIDER` or set it to `openai-compatible` and configure `DESK_LLM_BASE_URL`, `DESK_LLM_MODEL`, and `DESK_LLM_API_KEY` (or the legacy xAI settings). An unknown provider name fails closed. API calls remain optional, may incur charges, and are advisory only; live trading remains disabled.
-
-## Known limitations
-
-Android may stop or delay the foreground service as described above. The app cannot reliably monitor positions around the clock. There is no transaction confirmation/reconciliation, verified token safety feed, or full independent security audit. Never rely on the dashboard to manage real assets. The app requires internet to obtain live market data or call a provider; it does not include an API subscription or payment mechanism.
+Open the app and tap **Mulai** to run the `dataSync` foreground service. Android/OEM battery policies, Doze, reboot restrictions, or Android 15+ `dataSync` timeouts can still pause background execution; do not rely solely on a mobile device for unattended high-value capital management.

@@ -36,11 +36,20 @@
   .status-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .dot-live{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;background:var(--green-bg);color:var(--green)}
   .dot-live.paused{background:var(--red-bg);color:var(--red)}
+  .dot-live.warn{background:var(--amber-bg);color:var(--amber)}
   .dot-live i{width:7px;height:7px;border-radius:50%;background:currentColor}
-  .btn{border:1px solid var(--line);background:var(--card);color:var(--text);padding:6px 11px;border-radius:9px;font-size:12px;font-weight:600;cursor:pointer}
+  .btn{border:1px solid var(--line);background:var(--card);color:var(--text);padding:6px 11px;border-radius:9px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
   .btn:hover{border-color:var(--blue)}
+  .btn:disabled{opacity:.55;cursor:default}
   .btn.pri{background:var(--blue);border-color:transparent;color:#fff}
   .btn.danger{color:var(--red)}
+  .btn.sm{padding:4px 8px;font-size:11px;border-radius:7px}
+  .btn.icon-btn{width:34px;height:34px;padding:0;border-radius:10px}
+  .btn.icon-btn svg{width:17px;height:17px;display:block}
+  .banner{display:none;padding:9px 12px;border-radius:10px;font-size:12.5px;border:1px solid var(--line);background:var(--card2)}
+  .banner.show{display:flex;justify-content:space-between;align-items:center;gap:10px}
+  .banner.err{background:var(--red-bg);border-color:var(--red);color:var(--red)}
+  .banner.ok{background:var(--green-bg);border-color:var(--green);color:var(--green)}
   .ticker{display:flex;gap:12px;overflow-x:auto;padding:8px 12px;background:var(--card);border:1px solid var(--line);border-radius:12px;font-size:12px;white-space:nowrap}
   .tick-item{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono)}
   .pos{color:var(--green);font-weight:700}
@@ -76,10 +85,47 @@
   .rule span{color:var(--muted)}
   .rule b{color:var(--red);font-family:var(--mono)}
   .pos-list{display:grid;gap:8px}
-  .pos-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2);font-family:var(--mono);font-size:12px}
+  .pos-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2);font-family:var(--mono);font-size:12px;flex-wrap:wrap}
+  .pos-right{display:flex;align-items:center;gap:8px}
+
+  /* Settings Modal */
+  .modal-backdrop{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);backdrop-filter:blur(2px);z-index:100;align-items:center;justify-content:center;padding:14px}
+  .modal-backdrop.open{display:flex}
+  .modal{width:100%;max-width:580px;max-height:90vh;background:var(--card);border:1px solid var(--line);border-radius:16px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.35)}
+  .modal-head{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line)}
+  .modal-head h2{margin:0;font-size:15.5px;display:flex;align-items:center;gap:8px}
+  .modal-tabs{display:flex;gap:6px;padding:10px 16px 0;border-bottom:1px solid var(--line);background:var(--card2)}
+  .tab-btn{border:0;background:transparent;color:var(--muted);font-size:12.5px;font-weight:700;padding:8px 12px;cursor:pointer;border-bottom:2px solid transparent}
+  .tab-btn.active{color:var(--blue);border-bottom-color:var(--blue)}
+  .modal-body{padding:14px 16px;overflow-y:auto;display:grid;gap:12px}
+  .tab-panel{display:none;gap:12px}
+  .tab-panel.active{display:grid}
+  .field{display:grid;gap:5px}
+  .field label{font-size:12px;font-weight:700;color:var(--text);display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .field small{font-size:11px;color:var(--muted);line-height:1.4}
+  .field input[type="text"],.field input[type="password"],.field input[type="number"],.field select{
+    width:100%;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:13px;font-family:var(--sans)
+  }
+  .field input.mono{font-family:var(--mono);font-size:12px}
+  .field-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .check-row{display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer}
+  .check-row input{margin:0}
+  .badge-key{font-family:var(--mono);font-size:10.5px;padding:2px 7px;border-radius:999px;font-weight:700}
+  .badge-key.set{background:var(--green-bg);color:var(--green)}
+  .badge-key.empty{background:var(--card2);color:var(--muted);border:1px solid var(--line)}
+  .notice{padding:9px 11px;border-radius:10px;font-size:12px;line-height:1.45;background:var(--amber-bg);color:var(--amber)}
+  .notice.ok{background:var(--green-bg);color:var(--green)}
+  .notice.err{background:var(--red-bg);color:var(--red)}
+  .preset-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--card2)}
+  .diag-box{padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--card2);font-family:var(--mono);font-size:11.5px;line-height:1.45;display:none}
+  .diag-box.show{display:block}
+  .modal-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;border-top:1px solid var(--line);background:var(--card2)}
+  .modal-msg{font-size:12px;color:var(--muted)}
+  .modal-msg.err{color:var(--red)}
+  .modal-msg.ok{color:var(--green)}
   @media (max-width:640px){
     .ag{grid-template-columns:32px 96px 1fr auto}
-    .rules{grid-template-columns:1fr}
+    .rules,.field-row{grid-template-columns:1fr}
   }
 </style>
 </head>
@@ -90,16 +136,28 @@
       <div class="logo" style="padding:0;overflow:hidden"><img src="/icon.png" alt="Grok Bot" style="width:100%;height:100%;object-fit:cover;display:block"></div>
       <div>
         <h1>Grok Bot <span class="muted" id="modeTag">· paper</span></h1>
-        <small>Solana memes · strict RM · 6-agent Chief of Staff desk</small>
+        <small>Solana memes · 6-agent on-chain desk · AI risk gate</small>
       </div>
     </div>
     <div class="status-row">
-      <span class="dot-live" id="liveBadge"><i></i><span id="liveTxt">Live</span></span>
+      <span class="dot-live" id="liveBadge"><i></i><span id="liveTxt">Aktif</span></span>
+      <span class="pill p-blue" id="aiPill" style="display:none">AI: OFF</span>
       <button class="btn pri" id="passBtn">▶ 1 Pass</button>
       <button class="btn" id="modeBtn">Mode: Demo</button>
       <button class="btn danger" id="stopBtn">⏸ Stop</button>
       <button class="btn" id="resetBtn">↻ Reset</button>
+      <button class="btn icon-btn" id="settingsBtn" title="Pengaturan .env / On-Chain / AI / Wallet" aria-label="Pengaturan">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
     </div>
+  </div>
+
+  <div class="banner" id="toastBanner" role="status">
+    <span id="toastText"></span>
+    <button class="btn sm" id="toastClose">Tutup</button>
   </div>
 
   <div class="ticker" id="ticker"><span class="muted">Menunggu sinyal Scout…</span></div>
@@ -145,9 +203,188 @@
   <div class="card">
     <div class="card-title">
       <h2>Killed by rule</h2>
-      <span class="muted">8 hard rules · fail-closed</span>
+      <span class="muted">8 hard rules · on-chain RPC + RugCheck fail-closed</span>
     </div>
     <div class="rules" id="rules"></div>
+  </div>
+</div>
+
+<!-- Structured Settings Modal -->
+<div class="modal-backdrop" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+  <div class="modal">
+    <div class="modal-head">
+      <h2 id="settingsTitle">Pengaturan Desk, On-Chain Live &amp; LLM API</h2>
+      <button class="btn" id="closeSettingsBtn" type="button">Tutup</button>
+    </div>
+    <div class="modal-tabs" role="tablist">
+      <button class="tab-btn active" type="button" data-tab="general">Desk &amp; Live</button>
+      <button class="tab-btn" type="button" data-tab="ai">API LLM</button>
+      <button class="tab-btn" type="button" data-tab="wallet">Wallet &amp; RPC</button>
+    </div>
+    <form id="settingsForm" class="modal-body" autocomplete="off">
+      <div class="tab-panel active" id="panel-general">
+        <div class="notice" id="liveStatusBox">Status eksekusi memuat…</div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sMode">Feed Pasar (DESK_MODE)</label>
+            <select id="sMode">
+              <option value="demo">Demo (Simulasi)</option>
+              <option value="live">Live (DexScreener + RPC + RugCheck)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sExecMode">Mode Eksekusi (DESK_EXECUTION_MODE)</label>
+            <select id="sExecMode">
+              <option value="paper">Paper Trading (Simulasi)</option>
+              <option value="dryrun">Dry-Run (Jupiter + simulateTx)</option>
+              <option value="live">LIVE ON-CHAIN (Jupiter + Sign + Send)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field" id="liveConfirmField" style="display:none">
+          <label for="sLiveConfirm">Konfirmasi Dana Nyata (DESK_LIVE_CONFIRM)</label>
+          <input id="sLiveConfirm" class="mono" type="text" placeholder="Ketik: I_UNDERSTAND_REAL_MONEY">
+          <small>Wajib persis <code>I_UNDERSTAND_REAL_MONEY</code> bersama Feed Live, RPC HTTPS, dan Private Key valid agar eksekusi on-chain aktif.</small>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sMaxTrade">Maks Trade Live (USD)</label>
+            <input id="sMaxTrade" type="number" min="0.5" max="10000" step="0.5" value="2">
+          </div>
+          <div class="field">
+            <label for="sMinGas">Cadangan Gas SOL Minimal</label>
+            <input id="sMinGas" type="number" min="0.005" max="10" step="0.005" value="0.02">
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sInterval">Interval Siklus (detik)</label>
+            <input id="sInterval" type="number" min="2" max="86400" step="1" value="8">
+          </div>
+          <div class="field">
+            <label for="sConfirmSec">Timeout Konfirmasi TX (detik)</label>
+            <input id="sConfirmSec" type="number" min="10" max="180" step="5" value="45">
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sMaxImpact">Maks Price Impact (%)</label>
+            <input id="sMaxImpact" type="number" min="0.5" max="25" step="0.5" value="5">
+          </div>
+          <div class="field">
+            <label for="sRugCheck">RugCheck API URL (HTTPS)</label>
+            <input id="sRugCheck" class="mono" type="text" placeholder="https://api.rugcheck.xyz">
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="panel-ai">
+        <label class="check-row">
+          <input id="sLlmEnabled" type="checkbox">
+          <span><strong>Aktifkan API LLM</strong> untuk analisis risiko 6-agent (OpenAI / xAI / Vercel AI Gateway)</span>
+        </label>
+        <div class="preset-bar">
+          <span class="muted">Aksi cepat AI:</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn sm" type="button" id="presetVercelBtn">Preset Vercel Gateway</button>
+            <button class="btn sm pri" type="button" id="testLlmBtn">⚡ Tes Koneksi AI</button>
+          </div>
+        </div>
+        <div class="diag-box" id="llmDiagBox"></div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sProvider">Provider AI</label>
+            <select id="sProvider">
+              <option value="openai-compatible">OpenAI-Compatible (xAI / OpenAI / Custom)</option>
+              <option value="vercel">Vercel AI Gateway</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sLlmGate">Mode Gate AI (DESK_LLM_GATE)</label>
+            <select id="sLlmGate">
+              <option value="advisory">Advisory (Log &amp; analisis saja)</option>
+              <option value="veto">Veto Gate (AI bisa tolak entry AVOID)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sModel">Model (DESK_LLM_MODEL)</label>
+            <input id="sModel" class="mono" type="text" placeholder="openai/gpt-4o-mini">
+          </div>
+          <div class="field">
+            <label for="sCooldown">Cooldown AI (detik)</label>
+            <input id="sCooldown" type="number" min="0" max="86400" step="1" value="300">
+          </div>
+        </div>
+        <div class="field" id="baseUrlField">
+          <label for="sBaseUrl">Base URL HTTPS (DESK_LLM_BASE_URL)</label>
+          <input id="sBaseUrl" class="mono" type="text" placeholder="https://api.openai.com/v1">
+          <small>Wajib HTTPS. Saat Vercel dipilih, endpoint otomatis dikunci ke <code>https://ai-gateway.vercel.sh/v1</code>.</small>
+        </div>
+        <div class="field" id="llmKeyField">
+          <label for="sLlmKey">
+            <span>API Key Provider (DESK_LLM_API_KEY)</span>
+            <span class="badge-key empty" id="bLlmKey">Kosong</span>
+          </label>
+          <input id="sLlmKey" class="mono" type="password" placeholder="Kosongkan untuk mempertahankan kunci tersimpan">
+          <label class="check-row"><input id="cLlmKey" type="checkbox"><span>Hapus DESK_LLM_API_KEY</span></label>
+          <label class="check-row" id="clearXaiRow" style="display:none"><input id="cXaiKey" type="checkbox"><span>Hapus legacy XAI_API_KEY (tersimpan)</span></label>
+        </div>
+        <div class="field" id="vercelKeyField" style="display:none">
+          <label for="sVercelKey">
+            <span>Vercel AI Gateway Key (AI_GATEWAY_API_KEY)</span>
+            <span class="badge-key empty" id="bVercelKey">Kosong</span>
+          </label>
+          <input id="sVercelKey" class="mono" type="password" placeholder="Kosongkan untuk mempertahankan kunci tersimpan">
+          <label class="check-row"><input id="cVercelKey" type="checkbox"><span>Hapus AI_GATEWAY_API_KEY</span></label>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="panel-wallet">
+        <div class="preset-bar">
+          <span class="muted">Verifikasi wallet burner &amp; RPC on-chain:</span>
+          <button class="btn sm pri" type="button" id="checkWalletBtn">🔍 Cek Saldo &amp; Status Wallet</button>
+        </div>
+        <div class="diag-box" id="walletDiagBox"></div>
+        <div class="notice">
+          Gunakan <strong>burner wallet khusus</strong> dengan dana terbatas. Setiap transaksi diverifikasi parser Solana (allowlist Jupiter v6, batas SOL outflow, blokir SetAuthority) dan disimulasikan sebelum dikirim.
+        </div>
+        <div class="field">
+          <label for="sRpcUrl">Solana RPC URL (HTTPS)</label>
+          <input id="sRpcUrl" class="mono" type="text" placeholder="https://mainnet.helius-rpc.com/?api-key=...">
+        </div>
+        <div class="field">
+          <label for="sPubKey">Solana Public Key (Base58 — opsional jika Private Key diisi)</label>
+          <input id="sPubKey" class="mono" type="text" placeholder="Base58 public key">
+        </div>
+        <div class="field">
+          <label for="sPrivKey">
+            <span>Solana Private Key (SOLANA_PRIVATE_KEY — Base58 / JSON array)</span>
+            <span class="badge-key empty" id="bPrivKey">Kosong</span>
+          </label>
+          <input id="sPrivKey" class="mono" type="password" placeholder="Kosongkan untuk mempertahankan kunci tersimpan">
+          <label class="check-row"><input id="cPrivKey" type="checkbox"><span>Hapus SOLANA_PRIVATE_KEY</span></label>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sSlippage">Slippage (BPS · 150 = 1.5%)</label>
+            <input id="sSlippage" type="number" min="1" max="5000" step="1" value="150">
+          </div>
+          <div class="field">
+            <label for="sPriority">Priority Fee (lamports)</label>
+            <input id="sPriority" type="number" min="0" max="10000000" step="1000" value="50000">
+          </div>
+        </div>
+      </div>
+    </form>
+    <div class="modal-foot">
+      <span class="modal-msg" id="modalMsg"></span>
+      <div style="display:flex;gap:8px">
+        <button class="btn" type="button" id="cancelSettingsBtn">Batal</button>
+        <button class="btn pri" type="submit" form="settingsForm" id="saveSettingsBtn">Simpan &amp; Terapkan</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -159,23 +396,60 @@
   const esc = (s)=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
   const AGENT_META = [
-    {key:"scout",    name:"Scout",    sub:"new pairs",      ico:"/icons/scout.png",    cls:"p-blue",   bg:"var(--blue-bg)"},
-    {key:"filter",   name:"Filter",   sub:"8 kill rules",   ico:"/icons/filter.png",   cls:"p-red",    bg:"var(--amber-bg)"},
-    {key:"analyst",  name:"Analyst",  sub:"score 70+ only", ico:"/icons/analyst.png",  cls:"p-blue",   bg:"var(--blue-bg)"},
-    {key:"executor", name:"Executor", sub:"8% max size",    ico:"/icons/executor.png", cls:"p-green",  bg:"var(--green-bg)"},
-    {key:"risk",     name:"Risk",     sub:"-6% stop · trail",ico:"/icons/risk.png",    cls:"p-purple", bg:"var(--purple-bg)"},
-    {key:"logger",   name:"Logger",   sub:"reason for all", ico:"/icons/logger.png",   cls:"p-cyan",   bg:"var(--cyan-bg)"},
+    {key:"scout",    name:"Scout",    sub:"Dex + RPC + Rug", ico:"/icons/scout.png",    cls:"p-blue",   bg:"var(--blue-bg)"},
+    {key:"filter",   name:"Filter",   sub:"8 kill rules",    ico:"/icons/filter.png",   cls:"p-red",    bg:"var(--amber-bg)"},
+    {key:"analyst",  name:"Analyst",  sub:"70+ & AI gate",   ico:"/icons/analyst.png",  cls:"p-blue",   bg:"var(--blue-bg)"},
+    {key:"executor", name:"Executor", sub:"Jupiter swap",    ico:"/icons/executor.png", cls:"p-green",  bg:"var(--green-bg)"},
+    {key:"risk",     name:"Risk",     sub:"-6% stop · trail",ico:"/icons/risk.png",     cls:"p-purple", bg:"var(--purple-bg)"},
+    {key:"logger",   name:"Logger",   sub:"audit trail",     ico:"/icons/logger.png",   cls:"p-cyan",   bg:"var(--cyan-bg)"},
   ];
+
+  let lastState = null;
+  let streamConnected = true;
+  let toastTimer = null;
+
+  function showToast(msg, kind){
+    const el = $("#toastBanner");
+    $("#toastText").textContent = msg;
+    el.className = "banner show" + (kind ? " " + kind : "");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(()=>{ el.className = "banner"; }, 6500);
+  }
+  $("#toastClose").onclick = ()=>{ $("#toastBanner").className = "banner"; };
+
+  function updateConnectionBadge(stopped){
+    const badge = $("#liveBadge");
+    const txt = $("#liveTxt");
+    if (!streamConnected) {
+      badge.className = "dot-live warn";
+      txt.textContent = "Terputus…";
+      return;
+    }
+    badge.className = "dot-live" + (stopped ? " paused" : "");
+    txt.textContent = stopped ? "Paused (STOP)" : "Aktif";
+  }
 
   function render(st){
     if(!st) return;
+    lastState = st;
     const stopped = !!st.stopped;
-    $("#liveBadge").className = "dot-live" + (stopped ? " paused" : "");
-    $("#liveTxt").textContent = stopped ? "Paused (STOP)" : "Aktif";
+    updateConnectionBadge(stopped);
     $("#stopBtn").textContent = stopped ? "▶ Resume" : "⏸ Stop";
-    const execLabel = st.live_armed ? `LIVE ON-CHAIN (cap $${Number(st.max_live_trade_usd||5).toFixed(0)})` : (st.paper ? "paper" : "live-locked");
+    const execMode = st.execution_mode || (st.paper ? "paper" : "live");
+    const execLabel = st.live_armed
+      ? `LIVE ON-CHAIN (cap $${Number(st.max_live_trade_usd||2).toFixed(1)})`
+      : (execMode === "live" ? "live-locked" : execMode);
     $("#modeTag").textContent = "· " + execLabel + " · " + (st.mode || "demo");
     $("#modeBtn").textContent = "Mode: " + ((st.mode||"demo") === "live" ? "Live" : "Demo");
+
+    const aiPill = $("#aiPill");
+    if (st.llm_enabled) {
+      aiPill.style.display = "inline-block";
+      aiPill.textContent = st.llm_gate === "veto" ? "AI: VETO" : "AI: ADV";
+      aiPill.className = "pill " + (st.llm_gate === "veto" ? "p-purple" : "p-blue");
+    } else {
+      aiPill.style.display = "none";
+    }
 
     const eq = Number(st.equity_usd || 0);
     const pnl = Number(st.pnl_usd || 0);
@@ -184,13 +458,13 @@
     $("#eqPnl").textContent = `${pnl>=0?"+":""}$${pnl.toFixed(2)} (${pnlPct>=0?"+":""}${pnlPct.toFixed(2)}%)`;
     $("#eqPnl").className = pnl >= 0 ? "pos" : "neg";
     $("#multVal").textContent = Number(st.multiplier || 1).toFixed(2) + "×";
-    $("#eqMeta").textContent = `${st.scanned||0} scanned · ${st.traded||0} traded`;
-    $("#deskCounts").textContent = `${st.scanned||0} scanned · ${st.traded||0} traded`;
-    $("#killedTotal").textContent = `${st.killed_total||0} killed`;
+    $("#eqMeta").textContent = `${Number(st.scanned||0)} scanned · ${Number(st.traded||0)} traded`;
+    $("#deskCounts").textContent = `${Number(st.scanned||0)} scanned · ${Number(st.traded||0)} traded`;
+    $("#killedTotal").textContent = `${Number(st.killed_total||0)} killed`;
 
     const tick = st.ticker || [];
     $("#ticker").innerHTML = tick.length ? tick.map(t=>
-      `<span class="tick-item"><b>$${esc(t.symbol)}</b> <span>$${Number(t.price).toFixed(5)}</span> <span class="${t.chg>=0?"pos":"neg"}">${t.chg>=0?"+":""}${Number(t.chg).toFixed(1)}%</span></span>`
+      `<span class="tick-item"><b>$${esc(t.symbol)}</b> <span>$${Number(t.price).toFixed(5)}</span> <span class="${Number(t.chg)>=0?"pos":"neg"}">${Number(t.chg)>=0?"+":""}${Number(t.chg).toFixed(1)}%</span></span>`
     ).join("") : `<span class="muted">Menunggu sinyal Scout…</span>`;
 
     const agMap = st.agents || {};
@@ -211,11 +485,28 @@
     $("#posList").innerHTML = open.map(p=>{
       const txHtml = isB58(p.tx_sig) ? ` · <a href="https://solscan.io/tx/${esc(p.tx_sig)}" target="_blank" rel="noopener noreferrer" style="color:var(--blue)">tx</a>` : "";
       const exTag = p.execution==="live" ? "LIVE" : "paper";
+      const scoreVal = Number(p.score||0);
+      const stopVal = Number(p.stop_pct||0);
+      const gainVal = Number(p.gain_pct||0);
+      const closeBtn = p.id ? `<button class="btn sm danger" data-close-id="${esc(p.id)}" data-close-live="${p.execution==="live"?"1":"0"}" data-close-sym="${esc(p.symbol)}">Close</button>` : "";
       return `<div class="pos-row">
-        <div><b>$${esc(p.symbol)}</b> <span class="muted">[${exTag}] score ${p.score} · stop ${p.stop_pct}%${txHtml}</span></div>
-        <div>$${Number(p.current_usd).toFixed(2)} <span class="${p.gain_pct>=0?"pos":"neg"}">${p.gain_pct>=0?"+":""}${Number(p.gain_pct).toFixed(1)}%</span></div>
+        <div><b>$${esc(p.symbol)}</b> <span class="muted">[${exTag}] score ${esc(scoreVal)} · stop ${esc(stopVal)}%${txHtml}</span></div>
+        <div class="pos-right">
+          <span>$${Number(p.current_usd).toFixed(2)} <span class="${gainVal>=0?"pos":"neg"}">${gainVal>=0?"+":""}${gainVal.toFixed(1)}%</span></span>
+          ${closeBtn}
+        </div>
       </div>`;
     }).join("");
+
+    document.querySelectorAll("[data-close-id]").forEach(btn=>{
+      btn.onclick = ()=>{
+        const id = btn.dataset.closeId;
+        const sym = btn.dataset.closeSym || id;
+        const isLive = btn.dataset.closeLive === "1";
+        if (isLive && !window.confirm(`Jual 100% posisi LIVE ${sym} di Solana sekarang?`)) return;
+        post("/api/control", {action:"close_position", position_id:id});
+      };
+    });
 
     const logs = (st.logs || []).slice(0, 30);
     $("#logs").innerHTML = logs.length ? logs.map(l=>{
@@ -225,20 +516,30 @@
 
     const kr = st.killed_by_rule || {};
     $("#rules").innerHTML = Object.keys(kr).map(k=>
-      `<div class="rule"><span>${esc(k)}</span><b>${kr[k]||0}</b></div>`
+      `<div class="rule"><span>${esc(k)}</span><b>${Number(kr[k]||0)}</b></div>`
     ).join("");
   }
 
   async function post(path, body){
-    const r = await fetch(path, {
-      method:"POST",
-      headers:{"content-type":"application/json","x-desk-csrf":"1"},
-      body:JSON.stringify(body||{})
-    });
-    if(r.status===401){ location.reload(); return; }
-    if(!r.ok) return;
-    const st = await r.json();
-    render(st);
+    try {
+      const r = await fetch(path, {
+        method:"POST",
+        headers:{"content-type":"application/json","x-desk-csrf":"1"},
+        body:JSON.stringify(body||{})
+      });
+      if(r.status===401){ location.reload(); return; }
+      if(!r.ok){
+        let errMsg = "";
+        try { const j = await r.json(); errMsg = j.error || ""; } catch (_) {}
+        if (!errMsg) errMsg = `Permintaan gagal (HTTP ${r.status})`;
+        showToast(errMsg, "err");
+        return;
+      }
+      const st = await r.json();
+      render(st);
+    } catch (_) {
+      showToast("Gagal terhubung ke server dashboard.", "err");
+    }
   }
 
   $("#passBtn").onclick = ()=>post("/api/pass");
@@ -249,12 +550,240 @@
   };
   $("#resetBtn").onclick = ()=>post("/api/reset");
 
+  // --- Gear Settings Modal Logic ---
+  const modal = $("#settingsModal");
+  const modalMsg = $("#modalMsg");
+  function setModalMsg(text, kind){
+    modalMsg.textContent = text || "";
+    modalMsg.className = "modal-msg" + (kind ? " " + kind : "");
+  }
+  function syncProviderUI(){
+    const isVercel = $("#sProvider").value === "vercel";
+    $("#baseUrlField").style.display = isVercel ? "none" : "grid";
+    $("#llmKeyField").style.display = isVercel ? "none" : "grid";
+    $("#vercelKeyField").style.display = isVercel ? "grid" : "none";
+  }
+  function syncExecUI(){
+    const isLive = $("#sExecMode").value === "live";
+    $("#liveConfirmField").style.display = isLive ? "grid" : "none";
+  }
+  function setKeyBadge(id, hasKey){
+    const el = $(id);
+    el.textContent = hasKey ? "Tersimpan" : "Kosong";
+    el.className = "badge-key " + (hasKey ? "set" : "empty");
+  }
+  function closeSettings(){ modal.classList.remove("open"); }
+
+  document.querySelectorAll(".tab-btn").forEach(btn=>{
+    btn.onclick = ()=>{
+      document.querySelectorAll(".tab-btn").forEach(b=>b.classList.remove("active"));
+      document.querySelectorAll(".tab-panel").forEach(p=>p.classList.remove("active"));
+      btn.classList.add("active");
+      const panel = $("#panel-" + btn.dataset.tab);
+      if (panel) panel.classList.add("active");
+    };
+  });
+
+  $("#sProvider").onchange = syncProviderUI;
+  $("#sExecMode").onchange = syncExecUI;
+
+  $("#presetVercelBtn").onclick = ()=>{
+    $("#sProvider").value = "vercel";
+    $("#sLlmEnabled").checked = true;
+    $("#sModel").value = "openai/gpt-4o-mini";
+    syncProviderUI();
+    setModalMsg("Preset Vercel AI Gateway dipilih. Isi AI_GATEWAY_API_KEY lalu simpan.", "ok");
+  };
+
+  $("#testLlmBtn").onclick = async ()=>{
+    const box = $("#llmDiagBox");
+    box.className = "diag-box show";
+    box.textContent = "Menguji koneksi ke API LLM tersimpan…";
+    try {
+      const r = await fetch("/api/llm/test", {
+        method:"POST",
+        headers:{"content-type":"application/json","x-desk-csrf":"1"},
+        body:"{}"
+      });
+      if (r.status === 401) { location.reload(); return; }
+      const d = await r.json().catch(()=>({}));
+      if (r.ok && d.ok) {
+        box.textContent = `OK (${d.latency_ms}ms) · ${d.provider} / ${d.model} · balasan: "${d.reply}"`;
+      } else {
+        box.textContent = `GAGAL (${d.latency_ms||0}ms): ${d.error || ("HTTP " + r.status)} (simpan pengaturan terlebih dahulu jika baru diubah)`;
+      }
+    } catch (_) {
+      box.textContent = "Gagal menghubungi server lokal.";
+    }
+  };
+
+  $("#checkWalletBtn").onclick = async ()=>{
+    const box = $("#walletDiagBox");
+    box.className = "diag-box show";
+    box.textContent = "Mengecek saldo SOL & status live lock…";
+    try {
+      const r = await fetch("/api/wallet");
+      if (r.status === 401) { location.reload(); return; }
+      const d = await r.json().catch(()=>({}));
+      const lines = [
+        `Mode: ${d.execution_mode || "-"} | Armed: ${d.live_armed ? "YA" : "TIDAK"} (${d.live_status || "-"})`,
+        `PubKey: ${d.public_key || "(belum diset)"} | Signer: ${d.has_signer ? "SIAP" : "TIDAK"}`,
+      ];
+      if (typeof d.sol_balance === "number") {
+        lines.push(`Saldo SOL: ${d.sol_balance.toFixed(6)} SOL (~$${Number(d.sol_balance_usd||0).toFixed(2)})`);
+      } else if (d.balance_error) {
+        lines.push(`RPC Balance Error: ${d.balance_error}`);
+      }
+      box.textContent = lines.join("\n");
+    } catch (_) {
+      box.textContent = "Gagal menghubungi server lokal.";
+    }
+  };
+
+  async function openWebSettings(){
+    setModalMsg("Memuat pengaturan…", "");
+    $("#llmDiagBox").className = "diag-box";
+    $("#walletDiagBox").className = "diag-box";
+    modal.classList.add("open");
+    try {
+      const r = await fetch("/api/settings");
+      if (r.status === 401) { location.reload(); return; }
+      if (!r.ok) { setModalMsg(`Gagal memuat pengaturan (HTTP ${r.status})`, "err"); return; }
+      const s = await r.json();
+      $("#sMode").value = s.mode === "live" ? "live" : "demo";
+      $("#sExecMode").value = (s.execution_mode === "live" || s.execution_mode === "dryrun") ? s.execution_mode : "paper";
+      $("#sLiveConfirm").value = s.live_confirm || "";
+      $("#sMaxTrade").value = s.max_live_trade_usd ?? 2;
+      $("#sMinGas").value = s.min_sol_for_gas ?? 0.02;
+      $("#sInterval").value = s.interval_sec ?? 8;
+      $("#sConfirmSec").value = s.tx_confirm_timeout_sec ?? 45;
+      $("#sMaxImpact").value = s.max_price_impact_pct ?? 5;
+      $("#sRugCheck").value = s.rugcheck_base_url || "https://api.rugcheck.xyz";
+
+      const box = $("#liveStatusBox");
+      box.textContent = (s.live_armed ? "ON-CHAIN LIVE ARMED: " : "LIVE LOCK: ") + (s.live_status || "");
+      box.className = "notice " + (s.live_armed ? "ok" : (s.execution_mode === "live" ? "err" : ""));
+
+      $("#sLlmEnabled").checked = !!s.llm_enabled;
+      $("#sProvider").value = s.llm_provider === "vercel" ? "vercel" : "openai-compatible";
+      $("#sLlmGate").value = s.llm_gate === "veto" ? "veto" : "advisory";
+      $("#sBaseUrl").value = s.llm_provider === "vercel" ? "" : (s.llm_base_url || "https://api.x.ai/v1");
+      $("#sModel").value = s.llm_model || "";
+      $("#sCooldown").value = s.llm_cooldown_sec ?? 300;
+      $("#sLlmKey").value = "";
+      $("#cLlmKey").checked = false;
+      $("#sVercelKey").value = "";
+      $("#cVercelKey").checked = false;
+      $("#cXaiKey").checked = false;
+      $("#clearXaiRow").style.display = s.has_xai_api_key ? "flex" : "none";
+      setKeyBadge("#bLlmKey", !!s.has_llm_api_key);
+      setKeyBadge("#bVercelKey", !!s.has_ai_gateway_key);
+      $("#sRpcUrl").value = s.solana_rpc_url || "";
+      $("#sPubKey").value = s.solana_public_key || "";
+      $("#sPrivKey").value = "";
+      $("#cPrivKey").checked = false;
+      setKeyBadge("#bPrivKey", !!s.has_solana_private_key);
+      $("#sSlippage").value = s.slippage_bps ?? 150;
+      $("#sPriority").value = s.priority_fee_lamports ?? 50000;
+      syncProviderUI();
+      syncExecUI();
+      setModalMsg("", "");
+    } catch (_) {
+      setModalMsg("Gagal terhubung ke server.", "err");
+    }
+  }
+
+  $("#settingsBtn").onclick = ()=>{
+    if (window.AndroidDesk && typeof window.AndroidDesk.openSettings === "function") {
+      window.AndroidDesk.openSettings();
+      return;
+    }
+    openWebSettings();
+  };
+  $("#closeSettingsBtn").onclick = closeSettings;
+  $("#cancelSettingsBtn").onclick = closeSettings;
+  modal.onclick = (e)=>{ if (e.target === modal) closeSettings(); };
+  document.addEventListener("keydown", (e)=>{ if (e.key === "Escape" && modal.classList.contains("open")) closeSettings(); });
+
+  $("#settingsForm").onsubmit = async (e)=>{
+    e.preventDefault();
+    const saveBtn = $("#saveSettingsBtn");
+    saveBtn.disabled = true;
+    setModalMsg("Menyimpan…", "");
+    const payload = {
+      mode: $("#sMode").value,
+      execution_mode: $("#sExecMode").value,
+      live_confirm: $("#sLiveConfirm").value.trim(),
+      max_live_trade_usd: Number($("#sMaxTrade").value),
+      min_sol_for_gas: Number($("#sMinGas").value),
+      interval_sec: Number($("#sInterval").value),
+      tx_confirm_timeout_sec: Math.round(Number($("#sConfirmSec").value)),
+      max_price_impact_pct: Number($("#sMaxImpact").value),
+      rugcheck_base_url: $("#sRugCheck").value.trim(),
+      llm_enabled: $("#sLlmEnabled").checked,
+      llm_provider: $("#sProvider").value,
+      llm_gate: $("#sLlmGate").value,
+      llm_base_url: $("#sBaseUrl").value.trim(),
+      llm_model: $("#sModel").value.trim(),
+      llm_cooldown_sec: Number($("#sCooldown").value),
+      llm_api_key: $("#sLlmKey").value.trim(),
+      clear_llm_api_key: $("#cLlmKey").checked,
+      ai_gateway_api_key: $("#sVercelKey").value.trim(),
+      clear_ai_gateway_key: $("#cVercelKey").checked,
+      clear_xai_api_key: $("#cXaiKey").checked,
+      solana_rpc_url: $("#sRpcUrl").value.trim(),
+      solana_public_key: $("#sPubKey").value.trim(),
+      solana_private_key: $("#sPrivKey").value.trim(),
+      clear_solana_private_key: $("#cPrivKey").checked,
+      slippage_bps: Math.round(Number($("#sSlippage").value)),
+      priority_fee_lamports: Math.round(Number($("#sPriority").value))
+    };
+    try {
+      const r = await fetch("/api/settings", {
+        method: "POST",
+        headers: {"content-type": "application/json", "x-desk-csrf": "1"},
+        body: JSON.stringify(payload)
+      });
+      if (r.status === 401) { location.reload(); return; }
+      const data = await r.json().catch(()=>({}));
+      if (!r.ok || !data.ok) {
+        setModalMsg(data.error || `Gagal menyimpan (HTTP ${r.status})`, "err");
+        return;
+      }
+      if (data.state) render(data.state);
+      closeSettings();
+      const s = data.settings || {};
+      showToast(s.live_armed
+        ? "Pengaturan disimpan · LIVE ON-CHAIN ARMED!"
+        : "Pengaturan .env berhasil disimpan dan diterapkan.", "ok");
+    } catch (_) {
+      setModalMsg("Gagal terhubung ke server.", "err");
+    } finally {
+      saveBtn.disabled = false;
+    }
+  };
+
   fetch("/api/state").then(r=>{
     if(r.status===401){ location.reload(); return null; }
+    if(!r.ok) throw new Error("HTTP " + r.status);
     return r.json();
-  }).then(st=>{ if(st) render(st); }).catch(()=>{});
+  }).then(st=>{ if(st) render(st); }).catch(()=>{
+    showToast("Gagal memuat status awal dashboard.", "err");
+  });
+
   const es = new EventSource("/api/events");
-  es.onmessage = (ev)=>{ try{ render(JSON.parse(ev.data)); }catch{} };
+  es.onopen = ()=>{
+    streamConnected = true;
+    if (lastState) updateConnectionBadge(!!lastState.stopped);
+  };
+  es.onerror = ()=>{
+    streamConnected = false;
+    updateConnectionBadge(lastState ? !!lastState.stopped : false);
+  };
+  es.onmessage = (ev)=>{
+    streamConnected = true;
+    try{ render(JSON.parse(ev.data)); }catch{}
+  };
 })();
 </script>
 </body>
