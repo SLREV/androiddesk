@@ -36,8 +36,10 @@ const (
 	MinLiveSolForGas       = 0.005
 	MaxLiveTradeCapUSD     = 10000.0
 	MaxEnvFileBytes        = 65536
-	DexScreenerBoostsURL = "https://api.dexscreener.com/token-boosts/latest/v1"
-	DexScreenerPairsURL  = "https://api.dexscreener.com/latest/dex/tokens/"
+	DexScreenerBoostsURL    = "https://api.dexscreener.com/token-boosts/latest/v1"
+	DexScreenerTopBoostsURL = "https://api.dexscreener.com/token-boosts/top/v1"
+	DexScreenerProfilesURL  = "https://api.dexscreener.com/token-profiles/latest/v1"
+	DexScreenerPairsURL     = "https://api.dexscreener.com/latest/dex/tokens/"
 	JupiterQuoteURL      = "https://lite-api.jup.ag/swap/v1/quote"
 	SolMint              = "So11111111111111111111111111111111111111112"
 	UsdcMint             = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"

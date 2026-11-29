@@ -128,9 +128,32 @@
   .live-lock-box{margin-bottom:10px;padding:8px 10px;border-radius:10px;font-size:12px;line-height:1.4;background:var(--red-bg);color:var(--red);display:none}
   .live-lock-box.show{display:block}
   .wallet-mini{margin-top:6px;font-family:var(--mono);font-size:12px;color:var(--muted)}
+  .ai-chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+  .ai-chip{border:1px solid var(--line);background:var(--card2);color:var(--text);font-size:11.5px;padding:4px 9px;border-radius:999px;cursor:pointer;transition:.15s}
+  .ai-chip:hover{border-color:var(--blue);color:var(--blue)}
+  .ai-input{width:100%;min-height:66px;resize:vertical;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--text);font:inherit;font-size:13px;line-height:1.4}
+  .ai-input:focus{outline:none;border-color:var(--blue)}
+  .ai-controls{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px}
+  .ai-checks{display:flex;gap:12px;flex-wrap:wrap}
+  .ai-directive{display:none;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:9px;margin-bottom:8px;background:var(--blue-bg);color:var(--blue);font-size:12px;line-height:1.4}
+  .ai-directive.show{display:flex}
+  .ai-wl{display:none;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+  .ai-wl.show{display:flex}
+  .wl-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;border:1px solid var(--line);background:var(--card2);font-family:var(--mono);font-size:11px}
+  .wl-pill button{border:none;background:transparent;color:var(--muted);cursor:pointer;padding:0 2px;font-size:12px;line-height:1}
+  .wl-pill button:hover{color:var(--red)}
+  .ai-results{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+  .ai-rec{padding:10px 11px;border-radius:10px;border:1px solid var(--line);background:var(--card2);font-size:12.5px;line-height:1.45}
+  .ai-rec-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:6px;font-size:11px;color:var(--muted);font-family:var(--mono)}
+  .ai-rec-prompt{font-size:12px;color:var(--muted);margin-bottom:6px}
+  .ai-picks{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+  .ai-pick{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:8px 9px;border-radius:8px;border:1px solid var(--line);background:var(--card)}
+  .ai-pick-meta{font-family:var(--mono);font-size:11px;color:var(--muted);margin-top:2px}
+  .ai-pick-reason{font-size:12px;margin-top:3px}
   @media (max-width:640px){
     .ag{grid-template-columns:32px 96px 1fr auto}
     .rules,.field-row{grid-template-columns:1fr}
+    .ai-pick{flex-direction:column}
   }
 </style>
 </head>
@@ -189,6 +212,35 @@
         <button class="btn sm" id="quickTestAiBtn" type="button">⚡ Tes AI</button>
       </div>
     </div>
+  </div>
+
+  <div class="card" id="aiCmdCard">
+    <div class="card-title">
+      <h2>Perintah AI · Scout &amp; Analyst</h2>
+      <span class="muted mono" id="aiCmdModelTag">Belum diatur</span>
+    </div>
+    <div class="ai-directive" id="aiDirectiveBar">
+      <span id="aiDirectiveText"></span>
+      <button class="btn sm" id="clearDirectiveBtn" type="button">Hapus</button>
+    </div>
+    <div class="ai-chips">
+      <button class="ai-chip" type="button" data-ai-prompt="Cek koin Solana paling potensial di DexScreener berdasarkan buy/sell 5m, volume 5m & 1h, likuiditas, dan market cap, lalu teruskan yang terbaik ke agent Scout dan Analyst.">🔥 Koin Potensial DexScreener</button>
+      <button class="ai-chip" type="button" data-ai-prompt="Cari memecoin Solana dengan tekanan beli 5 menit kuat (buys > sells) dan lonjakan volume 5m namun belum pump berlebih (+80% 1h), infokan ke Scout & Analyst.">⚡ Momentum 5 Menit</button>
+      <button class="ai-chip" type="button" data-ai-prompt="Seleksi koin likuiditas > $60k dengan rasio buy/sell sehat dan hindari koin yang mulai distribusi. Jadikan ini fokus analisa rutin Analyst.">🛡 Filter Ketat &amp; Aturan Rutin</button>
+    </div>
+    <textarea id="aiPromptInput" class="ai-input" maxlength="600" placeholder="Tulis perintah ke AI (contoh: cek koin potensial di DexScreener dan infokan ke Scout/Analyst, atau tempel alamat mint Solana)…"></textarea>
+    <div class="ai-controls">
+      <div class="ai-checks">
+        <label class="check-row"><input id="aiAutoForward" type="checkbox" checked> Teruskan ke Scout &amp; Analyst</label>
+        <label class="check-row"><input id="aiSaveDirective" type="checkbox"> Simpan sbg aturan rutin</label>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm" id="aiScanWlBtn" type="button" style="display:none">▶ Scan Watchlist</button>
+        <button class="btn pri" id="aiSendBtn" type="button">✨ Kirim ke AI</button>
+      </div>
+    </div>
+    <div class="ai-wl" id="aiWatchlistBar"></div>
+    <div class="ai-results" id="aiResults"></div>
   </div>
 
   <div class="card">
@@ -624,7 +676,186 @@
     $("#rules").innerHTML = Object.keys(kr).map(k=>
       `<div class="rule"><span>${esc(k)}</span><b>${Number(kr[k]||0)}</b></div>`
     ).join("");
+
+    renderAICommandSection(st);
   }
+
+  function fmtCompactUSD(v){
+    const n = Number(v || 0);
+    if (!Number.isFinite(n) || n <= 0) return "$0";
+    if (n >= 1000000) return "$" + (n / 1000000).toFixed(2) + "M";
+    if (n >= 1000) return "$" + (n / 1000).toFixed(1) + "k";
+    return "$" + n.toFixed(0);
+  }
+
+  function renderAICommandSection(st){
+    const modelTag = $("#aiCmdModelTag");
+    if (st.llm_configured && st.llm_model) {
+      modelTag.textContent = st.llm_model;
+    } else {
+      modelTag.textContent = "Atur API AI di ⚙";
+    }
+
+    const dirBar = $("#aiDirectiveBar");
+    const dirTxt = String(st.ai_strategy_prompt || "").trim();
+    if (dirTxt) {
+      $("#aiDirectiveText").textContent = "Aturan rutin Analyst: " + dirTxt;
+      dirBar.className = "ai-directive show";
+    } else {
+      dirBar.className = "ai-directive";
+    }
+
+    const wl = st.ai_watchlist || [];
+    const wlBar = $("#aiWatchlistBar");
+    const scanWlBtn = $("#aiScanWlBtn");
+    const wlMintSet = new Set(wl.map(w => w.mint));
+    if (wl.length) {
+      scanWlBtn.style.display = "inline-flex";
+      wlBar.className = "ai-wl show";
+      wlBar.innerHTML = `<span class="muted" style="font-size:11.5px">Watchlist Scout/Analyst (${wl.length}):</span>` +
+        wl.map(w => `<span class="wl-pill"><b>$${esc(w.symbol)}</b><span class="muted">${esc(w.verdict||"WATCH")}</span><button type="button" data-rm-wl="${esc(w.mint)}" title="Hapus dari Watchlist">×</button></span>`).join("") +
+        `<button class="btn sm" type="button" id="clearWlBtn">Bersihkan</button>`;
+      wlBar.querySelectorAll("[data-rm-wl]").forEach(b=>{
+        b.onclick = ()=> post("/api/control", {action:"remove_watchlist", mint:b.dataset.rmWl});
+      });
+      const cbtn = $("#clearWlBtn");
+      if (cbtn) cbtn.onclick = ()=> post("/api/control", {action:"clear_watchlist"});
+    } else {
+      scanWlBtn.style.display = "none";
+      wlBar.className = "ai-wl";
+      wlBar.innerHTML = "";
+    }
+
+    const isB58 = (s)=>typeof s==="string" && /^[1-9A-HJ-NP-Za-km-z]{32,100}$/.test(s);
+    const cmds = (st.recent_ai_commands || []).slice(0, 3);
+    const resEl = $("#aiResults");
+    if (!cmds.length) {
+      resEl.innerHTML = "";
+      return;
+    }
+    resEl.innerHTML = cmds.map(c=>{
+      const picks = c.picks || [];
+      const picksHtml = picks.length ? `<div class="ai-picks">` + picks.map(pk=>{
+        const v = String(pk.verdict || "WATCH").toUpperCase();
+        const vCls = v === "BUY" ? "p-green" : (v === "AVOID" ? "p-red" : "p-blue");
+        const dexLink = isB58(pk.mint) ? ` · <a href="https://dexscreener.com/solana/${esc(pk.mint)}" target="_blank" rel="noopener noreferrer" style="color:var(--blue)">DexScreener</a>` : "";
+        const inWl = wlMintSet.has(pk.mint);
+        const canFwd = isB58(pk.mint) && !inWl;
+        const actionHtml = inWl
+          ? `<span class="pill p-green">✓ Di Scout</span>`
+          : (canFwd ? `<button class="btn sm" type="button" data-fwd-mint="${esc(pk.mint)}" data-fwd-sym="${esc(pk.symbol)}" data-fwd-verdict="${esc(v)}" data-fwd-reason="${esc(pk.reason||"")}">+ Kirim ke Scout</button>` : "");
+        const chg5 = Number(pk.change_m5_pct || 0);
+        const chg1 = Number(pk.change_h1_pct || 0);
+        const meta = `Liq ${fmtCompactUSD(pk.liquidity_usd)} · MCap ${fmtCompactUSD(pk.market_cap_usd)} · Vol5m ${fmtCompactUSD(pk.volume_m5_usd)} · 5m B/S ${Number(pk.buys_m5||0)}/${Number(pk.sells_m5||0)} · 5m ${chg5>=0?"+":""}${chg5.toFixed(1)}% · 1h ${chg1>=0?"+":""}${chg1.toFixed(1)}%`;
+        return `<div class="ai-pick">
+          <div style="min-width:0;flex:1">
+            <div><b>$${esc(pk.symbol)}</b> <span class="pill ${vCls}">${esc(v)}</span>${dexLink}</div>
+            <div class="ai-pick-meta">${esc(meta)}</div>
+            <div class="ai-pick-reason">${esc(pk.reason||"")}</div>
+          </div>
+          <div style="flex-shrink:0">${actionHtml}</div>
+        </div>`;
+      }).join("") + `</div>` : "";
+      const fwdTxt = Number(c.forwarded_count || 0) > 0 ? ` · ${Number(c.forwarded_count)} diteruskan ke Scout` : "";
+      return `<div class="ai-rec">
+        <div class="ai-rec-head">
+          <span>${esc(c.time_wib||"")} · ${Number(c.scanned_count||0)} koin dipindai${esc(fwdTxt)}</span>
+          <span>${esc(c.model||"")} · ${Number(c.latency_ms||0)}ms</span>
+        </div>
+        <div class="ai-rec-prompt">“${esc(c.prompt||"")}”</div>
+        <div>${esc(c.analysis||"")}</div>
+        ${picksHtml}
+      </div>`;
+    }).join("");
+
+    resEl.querySelectorAll("[data-fwd-mint]").forEach(btn=>{
+      btn.onclick = ()=>{
+        post("/api/control", {
+          action:"forward_watchlist",
+          mint:btn.dataset.fwdMint,
+          symbol:btn.dataset.fwdSym,
+          verdict:btn.dataset.fwdVerdict,
+          reason:btn.dataset.fwdReason
+        });
+        showToast(`$${btn.dataset.fwdSym} diteruskan ke Scout & Analyst (cek 8 hard rules + RPC/RugCheck tetap berlaku).`, "ok");
+      };
+    });
+  }
+
+  document.querySelectorAll("[data-ai-prompt]").forEach(chip=>{
+    chip.onclick = ()=>{
+      const input = $("#aiPromptInput");
+      input.value = chip.dataset.aiPrompt || "";
+      input.focus();
+    };
+  });
+
+  $("#clearDirectiveBtn").onclick = ()=>{
+    post("/api/control", {action:"set_ai_directive", prompt:""});
+    showToast("Aturan strategi rutin Analyst dihapus.", "ok");
+  };
+
+  $("#aiScanWlBtn").onclick = ()=>{
+    post("/api/pass");
+    showToast("Menjalankan 1 siklus Scout & Analyst untuk Watchlist AI…", "ok");
+  };
+
+  async function submitAICommand(){
+    const input = $("#aiPromptInput");
+    const btn = $("#aiSendBtn");
+    const prompt = (input.value || "").trim();
+    if (!prompt) {
+      showToast("Tulis perintah terlebih dahulu atau pilih chip cepat di atas.", "err");
+      input.focus();
+      return;
+    }
+    const autoForward = $("#aiAutoForward").checked;
+    const saveDirective = $("#aiSaveDirective").checked;
+    btn.disabled = true;
+    const oldTxt = btn.textContent;
+    btn.textContent = "⏳ Memindai & Analisa…";
+    try {
+      const r = await fetch("/api/ai/command", {
+        method:"POST",
+        headers:{"content-type":"application/json","x-desk-csrf":"1"},
+        body:JSON.stringify({
+          prompt,
+          auto_forward: autoForward,
+          save_directive: saveDirective,
+          run_pass: false
+        })
+      });
+      if (r.status === 401) { location.reload(); return; }
+      const data = await r.json().catch(()=>({ok:false,error:`HTTP ${r.status}`}));
+      if (!r.ok || !data.ok) {
+        showToast("Perintah AI gagal: " + (data.error || `HTTP ${r.status}`), "err");
+        return;
+      }
+      if (data.state) render(data.state);
+      const rec = data.record || {};
+      const fcnt = Number(rec.forwarded_count || 0);
+      showToast(
+        fcnt > 0
+          ? `Analisa selesai (${rec.scanned_count||0} koin) · ${fcnt} koin diteruskan ke Scout & Analyst!`
+          : `Analisa AI selesai (${rec.scanned_count||0} koin dipindai dalam ${rec.latency_ms||0}ms).`,
+        "ok"
+      );
+      input.value = "";
+    } catch (_) {
+      showToast("Gagal mengirim perintah AI ke server lokal.", "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldTxt;
+    }
+  }
+
+  $("#aiSendBtn").onclick = submitAICommand;
+  $("#aiPromptInput").addEventListener("keydown", (ev)=>{
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+      ev.preventDefault();
+      submitAICommand();
+    }
+  });
 
   async function post(path, body){
     try {

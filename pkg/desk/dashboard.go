@@ -113,6 +113,7 @@ func (s *Server) Start() (string, error) {
 	mux.HandleFunc("/api/reset", s.handleReset)
 	mux.HandleFunc("/api/settings", s.handleSettings)
 	mux.HandleFunc("/api/llm/test", s.handleLLMTest)
+	mux.HandleFunc("/api/ai/command", s.handleAICommand)
 	mux.HandleFunc("/api/wallet", s.handleWallet)
 
 	var ln net.Listener
@@ -432,6 +433,11 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 		Action     string `json:"action"`
 		Mode       string `json:"mode"`
 		PositionID string `json:"position_id"`
+		Mint       string `json:"mint"`
+		Symbol     string `json:"symbol"`
+		Verdict    string `json:"verdict"`
+		Reason     string `json:"reason"`
+		Prompt     string `json:"prompt"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -453,6 +459,22 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	case "sync_wallet":
 		s.crew.syncWalletBalanceContext(r.Context())
 		s.crew.broadcastState()
+	case "forward_watchlist":
+		if !s.crew.AddToWatchlist(WatchlistToken{
+			Mint:    req.Mint,
+			Symbol:  req.Symbol,
+			Verdict: req.Verdict,
+			Reason:  req.Reason,
+		}) {
+			writeJSONError(w, http.StatusBadRequest, "alamat mint Solana tidak valid")
+			return
+		}
+	case "remove_watchlist":
+		s.crew.RemoveFromWatchlist(req.Mint)
+	case "clear_watchlist":
+		s.crew.ClearWatchlist()
+	case "set_ai_directive":
+		s.crew.SetAIStrategyPrompt(req.Prompt)
 	case "close_position":
 		if _, err := s.crew.ClosePosition(r.Context(), req.PositionID); err != nil {
 			if errors.Is(err, ErrPositionNotFound) {
@@ -566,6 +588,49 @@ func (s *Server) handleLLMTest(w http.ResponseWriter, r *http.Request) {
 		"provider":   provider,
 		"model":      model,
 		"latency_ms": latencyMs,
+	})
+}
+
+func (s *Server) handleAICommand(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isAuthed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.isValidCSRF(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxPostBodyBytes)
+	var req AICommandRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "format permintaan JSON tidak valid")
+		return
+	}
+	rec, err := s.crew.RunAICommandContext(r.Context(), req)
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		status := http.StatusBadGateway
+		if strings.Contains(err.Error(), "tidak boleh kosong") ||
+			strings.Contains(err.Error(), "invalid LLM configuration") ||
+			strings.Contains(err.Error(), "konfigurasi tidak cocok") {
+			status = http.StatusBadRequest
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":     false,
+			"error":  err.Error(),
+			"record": rec,
+		})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":     true,
+		"record": rec,
+		"state":  s.buildUIState(s.crew.StateSnapshot()),
 	})
 }
 
@@ -940,13 +1005,28 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 		}
 	}
 
+	scoutBadge := fmt.Sprintf("%d cyc", st.CycleCount)
+	if len(st.AIWatchlist) > 0 {
+		scoutBadge = fmt.Sprintf("%d cyc · %d WL", st.CycleCount, len(st.AIWatchlist))
+	}
+
 	agents := map[string]any{
-		"scout":    map[string]any{"last": agentLast["scout"], "badge": fmt.Sprintf("%d cyc", st.CycleCount)},
+		"scout":    map[string]any{"last": agentLast["scout"], "badge": scoutBadge},
 		"filter":   map[string]any{"last": agentLast["filter"], "badge": fmt.Sprintf("%d killed", killedTotal)},
 		"analyst":  map[string]any{"last": agentLast["analyst"], "badge": analystBadge},
 		"executor": map[string]any{"last": agentLast["executor"], "badge": fmt.Sprintf("%d open", len(st.OpenPositions))},
 		"risk":     map[string]any{"last": agentLast["risk"], "badge": "-6% / trail"},
 		"logger":   map[string]any{"last": loggerLast, "badge": fmt.Sprintf("%d logs", len(st.RecentLogs))},
+	}
+
+	llmConfigured := cleanAPIKey(cfg.LLMAPIKey) != "" && cfg.LLMModel != ""
+	watchlist := st.AIWatchlist
+	if watchlist == nil {
+		watchlist = []WatchlistToken{}
+	}
+	recentCmds := st.RecentAICommands
+	if recentCmds == nil {
+		recentCmds = []AICommandRecord{}
 	}
 
 	return map[string]any{
@@ -959,6 +1039,7 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 		"execution_mode":       cfg.ExecutionMode,
 		"mode":                 st.Mode,
 		"llm_enabled":          cfg.LLMEnabled,
+		"llm_configured":       llmConfigured,
 		"llm_gate":             cfg.LLMGate,
 		"llm_provider":         cfg.LLMProvider,
 		"llm_model":            cfg.LLMModel,
@@ -989,5 +1070,8 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 		"open_positions":       openPos,
 		"logs":                 logs,
 		"killed_by_rule":       killedByRule,
+		"ai_strategy_prompt":   st.AIStrategyPrompt,
+		"ai_watchlist":         watchlist,
+		"recent_ai_commands":   recentCmds,
 	}
 }
