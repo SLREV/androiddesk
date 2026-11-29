@@ -82,17 +82,45 @@ func ruleBucket(reason string) string {
 	}
 }
 
-func todayUTC() string {
-	return time.Now().UTC().Format("2006-01-02")
+// wibZone is fixed UTC+7 (Waktu Indonesia Barat / Asia/Jakarta) so timestamps stay exact
+// on Android and minimal containers even when OS tzdata is absent.
+var wibZone = time.FixedZone("WIB", 7*60*60)
+
+func nowWIB() time.Time {
+	return time.Now().In(wibZone)
+}
+
+func todayWIB() string {
+	return nowWIB().Format("2006-01-02")
+}
+
+func nowISO() string {
+	return nowWIB().Format(time.RFC3339)
+}
+
+func nowWIBClock() string {
+	return nowWIB().Format("15:04:05") + " WIB"
+}
+
+func formatWIBTimestamp(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return t.In(wibZone).Format("02 Jan 2006 15:04:05") + " WIB"
+	}
+	return trimmed
 }
 
 // NewCrew creates a new 6-Agent Desk Crew.
 func NewCrew(cfg *Config) *Crew {
 	_ = os.MkdirAll(cfg.DataDir, 0o700)
 	armed, liveMsg := cfg.IsLiveExecutionArmed()
+	wallet := NewWalletClient(cfg)
 	c := &Crew{
 		cfg:    cfg,
-		wallet: NewWalletClient(cfg),
+		wallet: wallet,
 		rng:    rand.New(rand.NewSource(time.Now().UnixNano())),
 		httpClient: &http.Client{
 			Timeout: 8 * time.Second,
@@ -110,22 +138,20 @@ func NewCrew(cfg *Config) *Crew {
 			KilledByRule:      newKilledByRuleMap(),
 			EquityUSD:         EquityStartUSD,
 			EquityStartUSD:    EquityStartUSD,
-			DayStartDate:      todayUTC(),
+			DayStartDate:      todayWIB(),
 			DayStartEquityUSD: EquityStartUSD,
 			OpenPositions:     []Position{},
 			ClosedTrades:      []ClosedTrade{},
 			RecentLogs:        []LogEntry{},
 			EnvFilesLoaded:    append([]string(nil), cfg.EnvFilesLoaded...),
 			UpdatedAt:         nowISO(),
+			WalletPubKey:      wallet.PublicKey(),
+			WalletHasSigner:   wallet.HasSigner(),
 		},
 	}
 	c.loadState()
 	c.state.Stopped = c.isStopFilePresent()
 	return c
-}
-
-func nowISO() string {
-	return time.Now().UTC().Format(time.RFC3339)
 }
 
 func (c *Crew) isStopFilePresent() bool {
@@ -173,6 +199,10 @@ func (c *Crew) ApplyConfig(newCfg *Config) {
 	c.state.LiveArmed = armed
 	c.state.LiveStatus = liveMsg
 	c.state.EnvFilesLoaded = append([]string(nil), newCfg.EnvFilesLoaded...)
+	c.state.WalletPubKey = newWallet.PublicKey()
+	c.state.WalletHasSigner = newWallet.HasSigner()
+	c.state.WalletSynced = false
+	c.state.WalletBalanceErr = ""
 	c.lastLLMCall = time.Time{}
 	c.addLogLocked("Crew", "INFO", fmt.Sprintf("Settings reloaded (mode=%s exec=%s armed=%t llm=%v gate=%s)", newCfg.Mode, newCfg.ExecutionMode, armed, newCfg.LLMEnabled, newCfg.LLMGate))
 	c.persistStateLocked()
@@ -257,11 +287,93 @@ func (c *Crew) SetMode(mode string) {
 	c.broadcastState()
 }
 
-// WalletStatus returns wallet connectivity, live arming state, and on-chain SOL balance when configured.
-func (c *Crew) WalletStatus(ctx context.Context) map[string]any {
+// syncWalletBalanceContext fetches real on-chain SOL balance and SOL/USD price from SOLANA_RPC_URL
+// outside c.mu and updates DeskState so the live dashboard always reflects the real wallet balance.
+func (c *Crew) syncWalletBalanceContext(ctx context.Context) {
 	c.mu.RLock()
 	cfg := c.cfg
 	wallet := c.wallet
+	c.mu.RUnlock()
+
+	if cfg == nil || wallet == nil {
+		return
+	}
+	pub := wallet.PublicKey()
+	hasSigner := wallet.HasSigner()
+
+	c.mu.Lock()
+	c.state.WalletPubKey = pub
+	c.state.WalletHasSigner = hasSigner
+	c.mu.Unlock()
+
+	if pub == "" {
+		return
+	}
+	if _, err := ValidateHTTPSRPCURL(cfg.SolanaRPCURL); err != nil {
+		return
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+
+	bal, err := wallet.GetBalanceSOLContext(ctx, pub)
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		c.mu.Lock()
+		if c.wallet != wallet {
+			c.mu.Unlock()
+			return
+		}
+		prevErr := c.state.WalletBalanceErr
+		c.state.WalletSynced = false
+		c.state.WalletBalanceErr = err.Error()
+		if err.Error() != prevErr {
+			c.addLogLocked("Wallet", "WARN", "Gagal sinkronisasi saldo SOL on-chain: "+err.Error())
+		}
+		c.persistStateLocked()
+		c.mu.Unlock()
+		return
+	}
+
+	solPrice := wallet.fetchSolPriceUSDContext(ctx)
+	if !isFinite(solPrice) || solPrice <= 0 {
+		solPrice = 150.0
+	}
+
+	c.mu.Lock()
+	if c.wallet != wallet {
+		c.mu.Unlock()
+		return
+	}
+	wasSynced := c.state.WalletSynced
+	c.state.WalletPubKey = pub
+	c.state.WalletHasSigner = hasSigner
+	c.state.WalletSolBalance = round6(bal)
+	c.state.WalletSolPriceUSD = round2(solPrice)
+	c.state.WalletBalanceUSD = round2(bal * solPrice)
+	c.state.WalletSynced = true
+	c.state.WalletBalanceErr = ""
+	c.state.WalletSyncedAt = nowWIBClock()
+	c.recalcEquityLocked()
+	if !wasSynced {
+		c.addLogLocked("Wallet", "INFO", fmt.Sprintf("Saldo on-chain tersinkron: %.6f SOL ($%.2f @ $%.2f/SOL)", c.state.WalletSolBalance, c.state.WalletBalanceUSD, c.state.WalletSolPriceUSD))
+	}
+	c.state.UpdatedAt = nowISO()
+	c.persistStateLocked()
+	c.mu.Unlock()
+}
+
+// WalletStatus returns wallet connectivity, live arming state, and on-chain SOL balance when configured.
+func (c *Crew) WalletStatus(ctx context.Context) map[string]any {
+	c.syncWalletBalanceContext(ctx)
+	c.broadcastState()
+
+	c.mu.RLock()
+	cfg := c.cfg
+	wallet := c.wallet
+	st := c.state
 	c.mu.RUnlock()
 
 	out := map[string]any{
@@ -272,6 +384,8 @@ func (c *Crew) WalletStatus(ctx context.Context) map[string]any {
 		"has_signer":     false,
 		"rpc_configured": false,
 		"public_key":     "",
+		"synced_at":      st.WalletSyncedAt,
+		"time_wib":       nowWIBClock(),
 	}
 	if cfg != nil {
 		armed, status := cfg.IsLiveExecutionArmed()
@@ -284,22 +398,16 @@ func (c *Crew) WalletStatus(ctx context.Context) map[string]any {
 		out["rpc_configured"] = rpcErr == nil
 	}
 	if wallet != nil {
-		pub := wallet.PublicKey()
-		out["public_key"] = pub
+		out["public_key"] = wallet.PublicKey()
 		out["has_signer"] = wallet.HasSigner()
-		if pub != "" && out["rpc_configured"] == true {
-			bal, err := wallet.GetBalanceSOLContext(ctx, pub)
-			if err != nil {
-				out["balance_error"] = err.Error()
-			} else {
-				out["sol_balance"] = round6(bal)
-				solPrice := wallet.fetchSolPriceUSDContext(ctx)
-				if isFinite(solPrice) && solPrice > 0 {
-					out["sol_price_usd"] = round2(solPrice)
-					out["sol_balance_usd"] = round2(bal * solPrice)
-				}
-			}
-		}
+	}
+	if st.WalletSynced {
+		out["sol_balance"] = st.WalletSolBalance
+		out["sol_price_usd"] = st.WalletSolPriceUSD
+		out["sol_balance_usd"] = st.WalletBalanceUSD
+		out["live_equity_usd"] = st.LiveEquityUSD
+	} else if st.WalletBalanceErr != "" {
+		out["balance_error"] = st.WalletBalanceErr
 	}
 	return out
 }
@@ -413,6 +521,9 @@ func (c *Crew) ClosePosition(ctx context.Context, posID string) (ClosedTrade, er
 	c.persistStateLocked()
 	c.mu.Unlock()
 
+	if !trade.Paper {
+		c.syncWalletBalanceContext(ctx)
+	}
 	c.broadcastState()
 	return trade, nil
 }
@@ -431,7 +542,7 @@ func (c *Crew) Reset() error {
 	}
 	c.state.EquityStartUSD = EquityStartUSD
 	c.state.EquityUSD = EquityStartUSD
-	c.state.DayStartDate = todayUTC()
+	c.state.DayStartDate = todayWIB()
 	c.state.DayStartEquityUSD = EquityStartUSD
 	c.state.RealizedPnLUSD = 0
 	c.state.UnrealizedPnL = 0
@@ -601,6 +712,12 @@ func (c *Crew) runOnceContext(ctx context.Context) DeskState {
 		return c.StateSnapshot()
 	}
 
+	// Sync real on-chain SOL balance when RPC + wallet are configured so Live never shows stale paper equity.
+	c.syncWalletBalanceContext(ctx)
+	if ctx.Err() != nil {
+		return c.StateSnapshot()
+	}
+
 	// Re-read stopped flag in case daily circuit breaker triggered in runRiskPass
 	c.mu.RLock()
 	stopped = c.state.Stopped
@@ -661,6 +778,12 @@ func (c *Crew) runOnceContext(ctx context.Context) DeskState {
 					break
 				}
 				c.runExecutor(ctx, tok)
+			}
+			c.mu.RLock()
+			needPostBuySync := c.state.LiveArmed && len(approved) > 0
+			c.mu.RUnlock()
+			if needPostBuySync {
+				c.syncWalletBalanceContext(ctx)
 			}
 		} else if len(approved) > 0 {
 			c.mu.Lock()
@@ -799,11 +922,14 @@ func sanitizeLLMError(err error) string {
 }
 
 func (c *Crew) ensureCurrentDayLocked() {
-	today := todayUTC()
+	today := todayWIB()
 	if c.state.DayStartDate == "" {
 		c.state.DayStartDate = today
 		if c.state.DayStartEquityUSD <= 0 {
 			c.state.DayStartEquityUSD = c.state.EquityStartUSD
+		}
+		if c.state.LiveDayStartUSD <= 0 && c.state.LiveEquityUSD > 0 {
+			c.state.LiveDayStartUSD = c.state.LiveEquityUSD
 		}
 		return
 	}
@@ -813,6 +939,9 @@ func (c *Crew) ensureCurrentDayLocked() {
 			c.state.DayStartEquityUSD = c.state.EquityUSD
 		} else {
 			c.state.DayStartEquityUSD = EquityStartUSD
+		}
+		if c.state.WalletSynced && isFinite(c.state.LiveEquityUSD) && c.state.LiveEquityUSD > 0 {
+			c.state.LiveDayStartUSD = c.state.LiveEquityUSD
 		}
 	}
 }
@@ -1107,8 +1236,47 @@ func (c *Crew) runExecutor(ctx context.Context, t TokenCandidate) {
 			c.addLogLocked("Executor", "WARN", "Live execution belum aktif: "+reason)
 			return
 		}
+		if !c.state.WalletSynced {
+			c.mu.Unlock()
+			c.syncWalletBalanceContext(ctx)
+			c.mu.Lock()
+			if ctx.Err() != nil || c.state.Stopped || c.isStopFilePresent() || len(c.state.OpenPositions) >= MaxOpenPositions {
+				return
+			}
+			for _, p := range c.state.OpenPositions {
+				if strings.EqualFold(p.Symbol, t.Symbol) || p.Mint == t.Mint {
+					return
+				}
+			}
+		}
+		if !c.state.WalletSynced || !isFinite(c.state.WalletBalanceUSD) {
+			c.addLogLocked("Executor", "WARN", fmt.Sprintf("LIVE BUY %s dilewati: saldo wallet on-chain belum tersinkron (%s)", t.Symbol, c.state.WalletBalanceErr))
+			return
+		}
+		liveBase := c.state.LiveEquityUSD
+		if !isFinite(liveBase) || liveBase <= 0 {
+			liveBase = c.state.WalletBalanceUSD
+		}
+		sizeUSD = round2(liveBase * MaxSizePct)
+		spendableSOL := c.state.WalletSolBalance - c.cfg.MinSolForGas
+		if spendableSOL <= 0.0001 {
+			c.addLogLocked("Executor", "WARN", fmt.Sprintf("LIVE BUY %s dilewati: saldo %.6f SOL <= cadangan gas %.4f SOL", t.Symbol, c.state.WalletSolBalance, c.cfg.MinSolForGas))
+			return
+		}
+		solPrice := c.state.WalletSolPriceUSD
+		if !isFinite(solPrice) || solPrice <= 0 {
+			solPrice = 150.0
+		}
+		spendableUSD := round2(spendableSOL * solPrice)
+		if sizeUSD > spendableUSD {
+			sizeUSD = spendableUSD
+		}
 		if sizeUSD > c.cfg.MaxLiveTradeUSD {
 			sizeUSD = round2(c.cfg.MaxLiveTradeUSD)
+		}
+		if !isFinite(sizeUSD) || sizeUSD < 0.05 {
+			c.addLogLocked("Executor", "WARN", fmt.Sprintf("LIVE BUY %s dilewati: ukuran posisi $%.2f terlalu kecil", t.Symbol, sizeUSD))
+			return
 		}
 		wallet := c.wallet
 		c.mu.Unlock()
@@ -1422,19 +1590,30 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 	// Phase D: Recompute equity and check daily circuit breaker (-15%).
 	c.mu.Lock()
 	c.recalcEquityLocked()
-	if c.state.DayPnLPct <= DayStopPct && !c.state.Stopped {
+	activeDayPnLPct := c.state.DayPnLPct
+	if c.state.LiveArmed && c.state.WalletSynced && c.state.LiveDayStartUSD > 0 {
+		activeDayPnLPct = c.state.LivePnLPct
+	}
+	if activeDayPnLPct <= DayStopPct && !c.state.Stopped {
 		_ = os.WriteFile(c.cfg.StopFilePath(), []byte("day_circuit_breaker\n"), 0o600)
 		c.state.Stopped = true
-		c.addLogLocked("Risk", "WARN", fmt.Sprintf("CIRCUIT BREAKER triggered: day PnL %.2f%% <= %.1f%%", c.state.DayPnLPct, DayStopPct))
+		c.addLogLocked("Risk", "WARN", fmt.Sprintf("CIRCUIT BREAKER triggered: day PnL %.2f%% <= %.1f%%", activeDayPnLPct, DayStopPct))
 	}
 	c.mu.Unlock()
 }
 
 func (c *Crew) recalcEquityLocked() {
 	var unreal float64
+	var liveOpenUSD float64
 	for _, p := range c.state.OpenPositions {
 		if isFinite(p.PnLUSD) {
 			unreal += p.PnLUSD
+		}
+		if !p.Paper {
+			val := p.SizeUSD*p.RemainingFrac + p.PnLUSD
+			if isFinite(val) && val > 0 {
+				liveOpenUSD += val
+			}
 		}
 	}
 	c.state.UnrealizedPnL = round2(unreal)
@@ -1448,13 +1627,29 @@ func (c *Crew) recalcEquityLocked() {
 		c.state.DayStartEquityUSD = dayBase
 	}
 	c.state.DayPnLPct = round2(((c.state.EquityUSD - dayBase) / dayBase) * 100.0)
+
+	if c.state.WalletSynced {
+		c.state.LiveEquityUSD = round2(c.state.WalletBalanceUSD + liveOpenUSD)
+		if !isFinite(c.state.LiveStartUSD) || c.state.LiveStartUSD <= 0 {
+			c.state.LiveStartUSD = c.state.LiveEquityUSD
+		}
+		if !isFinite(c.state.LiveDayStartUSD) || c.state.LiveDayStartUSD <= 0 {
+			c.state.LiveDayStartUSD = c.state.LiveEquityUSD
+		}
+		c.state.LivePnLUSD = round2(c.state.LiveEquityUSD - c.state.LiveStartUSD)
+		if c.state.LiveDayStartUSD > 0 {
+			c.state.LivePnLPct = round2(((c.state.LiveEquityUSD - c.state.LiveDayStartUSD) / c.state.LiveDayStartUSD) * 100.0)
+		} else {
+			c.state.LivePnLPct = 0
+		}
+	}
 }
 
 // --- Agent 6: Logger ---
 
 func (c *Crew) addLogLocked(agent, level, msg string) {
 	entry := LogEntry{
-		Time:    time.Now().Format("15:04:05"),
+		Time:    nowWIB().Format("15:04:05"),
 		Agent:   agent,
 		Level:   level,
 		Message: msg,
@@ -1508,11 +1703,15 @@ func (c *Crew) loadState() {
 		armed, msg := c.cfg.IsLiveExecutionArmed()
 		loaded.LiveArmed = armed
 		loaded.LiveStatus = msg
+		if c.wallet != nil {
+			loaded.WalletPubKey = c.wallet.PublicKey()
+			loaded.WalletHasSigner = c.wallet.HasSigner()
+		}
 		if loaded.KilledByRule == nil {
 			loaded.KilledByRule = newKilledByRuleMap()
 		}
 		if loaded.DayStartDate == "" {
-			loaded.DayStartDate = todayUTC()
+			loaded.DayStartDate = todayWIB()
 		}
 		if !isFinite(loaded.DayStartEquityUSD) || loaded.DayStartEquityUSD <= 0 {
 			loaded.DayStartEquityUSD = loaded.EquityStartUSD

@@ -336,9 +336,10 @@ func (s *Server) handleAgentIcon(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok":   true,
-		"mode": s.crew.Mode(),
-		"time": nowISO(),
+		"ok":       true,
+		"mode":     s.crew.Mode(),
+		"time":     nowISO(),
+		"time_wib": nowWIBClock(),
 	})
 }
 
@@ -449,6 +450,9 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 		}
 	case "mode", "set_mode":
 		s.crew.SetMode(req.Mode)
+	case "sync_wallet":
+		s.crew.syncWalletBalanceContext(r.Context())
+		s.crew.broadcastState()
 	case "close_position":
 		if _, err := s.crew.ClosePosition(r.Context(), req.PositionID); err != nil {
 			if errors.Is(err, ErrPositionNotFound) {
@@ -882,12 +886,8 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 		} else if l.Level == "WARN" {
 			lvl = "err"
 		}
-		hhmm := l.Time
-		if len(hhmm) >= 5 {
-			hhmm = hhmm[:5]
-		}
 		logs = append(logs, map[string]any{
-			"hhmm":  hhmm,
+			"hhmm":  l.Time,
 			"agent": l.Agent,
 			"msg":   l.Message,
 			"level": lvl,
@@ -905,17 +905,21 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 		traded = minTraded
 	}
 
+	updatedAtWIB := formatWIBTimestamp(st.UpdatedAt)
 	loggerLast := agentLast["logger"]
 	if loggerLast == "" {
-		if st.UpdatedAt != "" {
-			loggerLast = "State saved · " + st.UpdatedAt
+		if updatedAtWIB != "" {
+			loggerLast = "State saved · " + updatedAtWIB
 		} else {
 			loggerLast = "Ready"
 		}
 	}
 
-	walletPub := cfg.SolanaPublicKey
-	hasSigner := false
+	walletPub := st.WalletPubKey
+	hasSigner := st.WalletHasSigner
+	if walletPub == "" {
+		walletPub = cfg.SolanaPublicKey
+	}
 	s.crew.mu.RLock()
 	if s.crew.wallet != nil {
 		if pub := s.crew.wallet.PublicKey(); pub != "" {
@@ -924,6 +928,8 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 		hasSigner = s.crew.wallet.HasSigner()
 	}
 	s.crew.mu.RUnlock()
+	_, rpcErr := ValidateHTTPSRPCURL(cfg.SolanaRPCURL)
+	rpcConfigured := rpcErr == nil
 
 	analystBadge := "70+"
 	if cfg.LLMEnabled {
@@ -944,30 +950,44 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 	}
 
 	return map[string]any{
-		"stopped":            st.Stopped,
-		"live_armed":         st.LiveArmed,
-		"live_status":        st.LiveStatus,
-		"max_live_trade_usd": cfg.MaxLiveTradeUSD,
-		"paper":              st.Paper,
-		"execution_mode":     cfg.ExecutionMode,
-		"mode":               st.Mode,
-		"llm_enabled":        cfg.LLMEnabled,
-		"llm_gate":           cfg.LLMGate,
-		"llm_provider":       cfg.LLMProvider,
-		"llm_model":          cfg.LLMModel,
-		"wallet_pubkey":      walletPub,
-		"has_signer":         hasSigner,
-		"equity_usd":         st.EquityUSD,
-		"pnl_usd":            pnlUSD,
-		"pnl_pct":            st.DayPnLPct,
-		"multiplier":         round2(mult),
-		"scanned":            scanned,
-		"traded":             traded,
-		"killed_total":       killedTotal,
-		"ticker":             ticker,
-		"agents":             agents,
-		"open_positions":     openPos,
-		"logs":               logs,
-		"killed_by_rule":     killedByRule,
+		"stopped":              st.Stopped,
+		"live_armed":           st.LiveArmed,
+		"live_status":          st.LiveStatus,
+		"max_live_trade_usd":   cfg.MaxLiveTradeUSD,
+		"min_sol_for_gas":      cfg.MinSolForGas,
+		"paper":                st.Paper,
+		"execution_mode":       cfg.ExecutionMode,
+		"mode":                 st.Mode,
+		"llm_enabled":          cfg.LLMEnabled,
+		"llm_gate":             cfg.LLMGate,
+		"llm_provider":         cfg.LLMProvider,
+		"llm_model":            cfg.LLMModel,
+		"rpc_configured":       rpcConfigured,
+		"wallet_pubkey":        walletPub,
+		"has_signer":           hasSigner,
+		"wallet_sol_balance":   st.WalletSolBalance,
+		"wallet_sol_price_usd": st.WalletSolPriceUSD,
+		"wallet_balance_usd":   st.WalletBalanceUSD,
+		"wallet_synced":        st.WalletSynced,
+		"wallet_balance_err":   st.WalletBalanceErr,
+		"wallet_synced_at":     st.WalletSyncedAt,
+		"live_equity_usd":      st.LiveEquityUSD,
+		"live_start_usd":       st.LiveStartUSD,
+		"live_pnl_usd":         st.LivePnLUSD,
+		"live_pnl_pct":         st.LivePnLPct,
+		"server_time_wib":      nowWIBClock(),
+		"updated_at_wib":       updatedAtWIB,
+		"equity_usd":           st.EquityUSD,
+		"pnl_usd":              pnlUSD,
+		"pnl_pct":              st.DayPnLPct,
+		"multiplier":           round2(mult),
+		"scanned":              scanned,
+		"traded":               traded,
+		"killed_total":         killedTotal,
+		"ticker":               ticker,
+		"agents":               agents,
+		"open_positions":       openPos,
+		"logs":                 logs,
+		"killed_by_rule":       killedByRule,
 	}
 }

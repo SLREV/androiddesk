@@ -100,6 +100,19 @@ type DeskState struct {
 	RecentLogs        []LogEntry     `json:"recent_logs"`
 	EnvFilesLoaded    []string       `json:"env_files_loaded"`
 	UpdatedAt         string         `json:"updated_at"`
+	WalletPubKey      string         `json:"wallet_pubkey,omitempty"`
+	WalletHasSigner   bool           `json:"wallet_has_signer"`
+	WalletSolBalance  float64        `json:"wallet_sol_balance"`
+	WalletSolPriceUSD float64        `json:"wallet_sol_price_usd"`
+	WalletBalanceUSD  float64        `json:"wallet_balance_usd"`
+	WalletSynced      bool           `json:"wallet_synced"`
+	WalletBalanceErr  string         `json:"wallet_balance_err,omitempty"`
+	WalletSyncedAt    string         `json:"wallet_synced_at,omitempty"`
+	LiveStartUSD      float64        `json:"live_start_usd,omitempty"`
+	LiveDayStartUSD   float64        `json:"live_day_start_usd,omitempty"`
+	LiveEquityUSD     float64        `json:"live_equity_usd,omitempty"`
+	LivePnLUSD        float64        `json:"live_pnl_usd,omitempty"`
+	LivePnLPct        float64        `json:"live_pnl_pct,omitempty"`
 }
 
 // SettingsSnapshot is the secret-masked configuration view returned by GET /api/settings.

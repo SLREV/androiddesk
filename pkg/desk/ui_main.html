@@ -123,6 +123,11 @@
   .modal-msg{font-size:12px;color:var(--muted)}
   .modal-msg.err{color:var(--red)}
   .modal-msg.ok{color:var(--green)}
+  .clock-wib{font-family:var(--mono);font-size:11.5px;font-weight:700;padding:4px 9px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--text);white-space:nowrap}
+  .eq-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+  .live-lock-box{margin-bottom:10px;padding:8px 10px;border-radius:10px;font-size:12px;line-height:1.4;background:var(--red-bg);color:var(--red);display:none}
+  .live-lock-box.show{display:block}
+  .wallet-mini{margin-top:6px;font-family:var(--mono);font-size:12px;color:var(--muted)}
   @media (max-width:640px){
     .ag{grid-template-columns:32px 96px 1fr auto}
     .rules,.field-row{grid-template-columns:1fr}
@@ -140,6 +145,7 @@
       </div>
     </div>
     <div class="status-row">
+      <span class="clock-wib" id="wibClock">--:--:-- WIB</span>
       <span class="dot-live" id="liveBadge"><i></i><span id="liveTxt">Aktif</span></span>
       <span class="pill p-blue" id="aiPill" style="display:none">AI: OFF</span>
       <button class="btn pri" id="passBtn">▶ 1 Pass</button>
@@ -163,15 +169,24 @@
   <div class="ticker" id="ticker"><span class="muted">Menunggu sinyal Scout…</span></div>
 
   <div class="card">
+    <div class="live-lock-box" id="liveLockAlert"></div>
     <div class="eq-top">
       <div>
-        <div class="muted" id="eqSub">Equity · $150 start · 8% max size</div>
+        <div class="muted" id="eqSub">Equity Paper · $150 start · 8% max size</div>
         <div class="eq-val" id="eqVal">$150.00</div>
         <div id="eqPnl" class="pos">+$0.00 (0.00%)</div>
+        <div class="wallet-mini" id="walletMini" style="display:none"></div>
       </div>
       <div style="text-align:right">
         <span class="mult" id="multVal">1.00×</span>
         <div class="muted" style="margin-top:10px" id="eqMeta">0 scanned · 0 traded</div>
+      </div>
+    </div>
+    <div class="eq-actions">
+      <span class="muted" id="walletSyncInfo">Waktu real-time WIB (UTC+7)</span>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn sm" id="syncWalletBtn" type="button">↻ Sync Saldo</button>
+        <button class="btn sm" id="quickTestAiBtn" type="button">⚡ Tes AI</button>
       </div>
     </div>
   </div>
@@ -194,7 +209,7 @@
 
   <div class="card">
     <div class="card-title">
-      <h2>Logger</h2>
+      <h2>Logger <span class="muted" style="font-weight:400">· WIB</span></h2>
       <span class="muted" id="killedTotal">0 killed</span>
     </div>
     <div class="logs" id="logs"><div class="muted">Belum ada event.</div></div>
@@ -408,6 +423,29 @@
   let streamConnected = true;
   let toastTimer = null;
 
+  const ID_MONTHS = ["Jan","Feb","Mar","Apr","Mei","Jun","Jul","Agu","Sep","Okt","Nov","Des"];
+  function pad2(n){ return n < 10 ? "0" + n : String(n); }
+  function formatNowWIB(){
+    const d = new Date(Date.now() + 7 * 3600 * 1000);
+    const hh = pad2(d.getUTCHours());
+    const mm = pad2(d.getUTCMinutes());
+    const ss = pad2(d.getUTCSeconds());
+    const dd = pad2(d.getUTCDate());
+    const mon = ID_MONTHS[d.getUTCMonth()] || "";
+    return `${dd} ${mon} · ${hh}:${mm}:${ss} WIB`;
+  }
+  function tickWIBClock(){
+    const el = $("#wibClock");
+    if (el) el.textContent = formatNowWIB();
+  }
+  tickWIBClock();
+  setInterval(tickWIBClock, 1000);
+
+  function shortPub(pub){
+    if (!pub || pub.length < 10) return pub || "";
+    return pub.slice(0, 4) + "…" + pub.slice(-4);
+  }
+
   function showToast(msg, kind){
     const el = $("#toastBanner");
     $("#toastText").textContent = msg;
@@ -438,26 +476,94 @@
     const execMode = st.execution_mode || (st.paper ? "paper" : "live");
     const execLabel = st.live_armed
       ? `LIVE ON-CHAIN (cap $${Number(st.max_live_trade_usd||2).toFixed(1)})`
-      : (execMode === "live" ? "live-locked" : execMode);
+      : (execMode === "live" ? "LIVE TERKUNCI" : execMode);
     $("#modeTag").textContent = "· " + execLabel + " · " + (st.mode || "demo");
     $("#modeBtn").textContent = "Mode: " + ((st.mode||"demo") === "live" ? "Live" : "Demo");
 
     const aiPill = $("#aiPill");
     if (st.llm_enabled) {
       aiPill.style.display = "inline-block";
-      aiPill.textContent = st.llm_gate === "veto" ? "AI: VETO" : "AI: ADV";
+      const prov = st.llm_provider === "vercel" ? "Vercel" : "LLM";
+      aiPill.textContent = `${prov}: ${st.llm_gate === "veto" ? "VETO" : "ADV"}`;
       aiPill.className = "pill " + (st.llm_gate === "veto" ? "p-purple" : "p-blue");
     } else {
       aiPill.style.display = "none";
     }
 
-    const eq = Number(st.equity_usd || 0);
-    const pnl = Number(st.pnl_usd || 0);
-    const pnlPct = Number(st.pnl_pct || 0);
-    $("#eqVal").textContent = "$" + eq.toFixed(2);
-    $("#eqPnl").textContent = `${pnl>=0?"+":""}$${pnl.toFixed(2)} (${pnlPct>=0?"+":""}${pnlPct.toFixed(2)}%)`;
-    $("#eqPnl").className = pnl >= 0 ? "pos" : "neg";
-    $("#multVal").textContent = Number(st.multiplier || 1).toFixed(2) + "×";
+    const lockAlert = $("#liveLockAlert");
+    const walletMini = $("#walletMini");
+    const syncInfo = $("#walletSyncInfo");
+    const multEl = $("#multVal");
+
+    const pubShort = shortPub(st.wallet_pubkey || "");
+    const solBal = Number(st.wallet_sol_balance || 0);
+    const solUsd = Number(st.wallet_balance_usd || 0);
+    const solPx = Number(st.wallet_sol_price_usd || 0);
+    const synced = !!st.wallet_synced;
+    const balErr = st.wallet_balance_err || "";
+
+    if (execMode === "live" && !st.live_armed) {
+      lockAlert.textContent = `LIVE ON-CHAIN BELUM AKTIF: ${st.live_status || "Periksa pengaturan di ikon ⚙"}`;
+      lockAlert.className = "live-lock-box show";
+    } else {
+      lockAlert.className = "live-lock-box";
+    }
+
+    if (st.live_armed) {
+      const cap = Number(st.max_live_trade_usd || 2).toFixed(2);
+      const minGas = Number(st.min_sol_for_gas || 0.02).toFixed(3);
+      $("#eqSub").textContent = `Saldo Wallet LIVE On-Chain${pubShort ? " · " + pubShort : ""} · cap $${cap}/trade · gas min ${minGas} SOL`;
+      if (synced) {
+        const liveEq = Number(st.live_equity_usd || solUsd);
+        const livePnl = Number(st.live_pnl_usd || 0);
+        const livePnlPct = Number(st.live_pnl_pct || 0);
+        $("#eqVal").textContent = `${solBal.toFixed(6)} SOL`;
+        $("#eqPnl").textContent = `≈ $${liveEq.toFixed(2)} (SOL $${solPx.toFixed(2)}) · PnL ${livePnl>=0?"+":""}$${livePnl.toFixed(2)} (${livePnlPct>=0?"+":""}${livePnlPct.toFixed(2)}%)`;
+        $("#eqPnl").className = livePnl >= 0 ? "pos" : "neg";
+        walletMini.style.display = "block";
+        walletMini.textContent = `Tersedia di wallet: $${solUsd.toFixed(2)} · Sinkron: ${st.wallet_synced_at || "-"}`;
+      } else if (balErr) {
+        $("#eqVal").textContent = "RPC Error";
+        $("#eqPnl").textContent = balErr;
+        $("#eqPnl").className = "neg";
+        walletMini.style.display = "block";
+        walletMini.textContent = "Klik ↻ Sync Saldo setelah memeriksa SOLANA_RPC_URL di pengaturan ⚙";
+      } else {
+        $("#eqVal").textContent = "Menyinkronkan SOL…";
+        $("#eqPnl").textContent = "Membaca saldo langsung dari Solana RPC";
+        $("#eqPnl").className = "muted";
+        walletMini.style.display = "none";
+      }
+      multEl.textContent = "LIVE ON-CHAIN";
+      multEl.style.background = "var(--green-bg)";
+      multEl.style.color = "var(--green)";
+      syncInfo.textContent = synced ? `Saldo on-chain · update ${st.wallet_synced_at || ""}` : "Menunggu sinkronisasi RPC…";
+    } else {
+      const eq = Number(st.equity_usd || 0);
+      const pnl = Number(st.pnl_usd || 0);
+      const pnlPct = Number(st.pnl_pct || 0);
+      const simLabel = execMode === "dryrun" ? "Dry-Run (Simulasi RPC)" : (execMode === "live" ? "Live Terkunci · Simulasi Paper" : "Paper Trading");
+      $("#eqSub").textContent = `Equity ${simLabel} · $150 start · 8% max size`;
+      $("#eqVal").textContent = "$" + eq.toFixed(2);
+      $("#eqPnl").textContent = `${pnl>=0?"+":""}$${pnl.toFixed(2)} (${pnlPct>=0?"+":""}${pnlPct.toFixed(2)}%)`;
+      $("#eqPnl").className = pnl >= 0 ? "pos" : "neg";
+      multEl.textContent = Number(st.multiplier || 1).toFixed(2) + "×";
+      multEl.style.background = "";
+      multEl.style.color = "";
+      if (synced) {
+        walletMini.style.display = "block";
+        walletMini.textContent = `Wallet On-Chain (${pubShort}): ${solBal.toFixed(6)} SOL (≈ $${solUsd.toFixed(2)}) · ${st.wallet_synced_at || ""}`;
+        syncInfo.textContent = `Wallet terhubung (${pubShort}) · ${st.wallet_synced_at || "WIB"}`;
+      } else if (balErr) {
+        walletMini.style.display = "block";
+        walletMini.textContent = `Wallet RPC error: ${balErr}`;
+        syncInfo.textContent = "Gagal baca saldo RPC";
+      } else {
+        walletMini.style.display = "none";
+        syncInfo.textContent = st.updated_at_wib ? `Update: ${st.updated_at_wib}` : "Waktu real-time WIB (UTC+7)";
+      }
+    }
+
     $("#eqMeta").textContent = `${Number(st.scanned||0)} scanned · ${Number(st.traded||0)} traded`;
     $("#deskCounts").textContent = `${Number(st.scanned||0)} scanned · ${Number(st.traded||0)} traded`;
     $("#killedTotal").textContent = `${Number(st.killed_total||0)} killed`;
@@ -549,6 +655,48 @@
     post("/api/control", {action:"mode", mode:next});
   };
   $("#resetBtn").onclick = ()=>post("/api/reset");
+  $("#syncWalletBtn").onclick = async ()=>{
+    const btn = $("#syncWalletBtn");
+    btn.disabled = true;
+    btn.textContent = "Menyinkronkan…";
+    try {
+      await post("/api/control", {action:"sync_wallet"});
+      if (lastState && lastState.wallet_synced) {
+        showToast(`Saldo wallet tersinkron: ${Number(lastState.wallet_sol_balance||0).toFixed(6)} SOL (≈ $${Number(lastState.wallet_balance_usd||0).toFixed(2)})`, "ok");
+      } else if (lastState && lastState.wallet_balance_err) {
+        showToast(`Gagal sync saldo: ${lastState.wallet_balance_err}`, "err");
+      } else {
+        showToast("Atur SOLANA_RPC_URL + kunci wallet di ikon ⚙ untuk membaca saldo on-chain.", "err");
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "↻ Sync Saldo";
+    }
+  };
+  $("#quickTestAiBtn").onclick = async ()=>{
+    const btn = $("#quickTestAiBtn");
+    btn.disabled = true;
+    btn.textContent = "Menguji AI…";
+    try {
+      const r = await fetch("/api/llm/test", {
+        method:"POST",
+        headers:{"content-type":"application/json","x-desk-csrf":"1"},
+        body:JSON.stringify({})
+      });
+      if(r.status===401){ location.reload(); return; }
+      const d = await r.json();
+      if (!r.ok || !d.ok) {
+        showToast("Tes AI gagal: " + (d.error || ("HTTP " + r.status)), "err");
+      } else {
+        showToast(`AI OK (${d.model} · ${d.latency_ms}ms): ${d.reply}`, "ok");
+      }
+    } catch (_) {
+      showToast("Gagal menghubungi endpoint Tes AI.", "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "⚡ Tes AI";
+    }
+  };
 
   // --- Gear Settings Modal Logic ---
   const modal = $("#settingsModal");
@@ -585,7 +733,12 @@
   });
 
   $("#sProvider").onchange = syncProviderUI;
-  $("#sExecMode").onchange = syncExecUI;
+  $("#sExecMode").onchange = ()=>{
+    if ($("#sExecMode").value === "live") {
+      $("#sMode").value = "live";
+    }
+    syncExecUI();
+  };
 
   $("#presetVercelBtn").onclick = ()=>{
     $("#sProvider").value = "vercel";
@@ -756,6 +909,9 @@
       showToast(s.live_armed
         ? "Pengaturan disimpan · LIVE ON-CHAIN ARMED!"
         : "Pengaturan .env berhasil disimpan dan diterapkan.", "ok");
+      if (data.state && data.state.rpc_configured && data.state.wallet_pubkey) {
+        post("/api/control", {action: "sync_wallet"});
+      }
     } catch (_) {
       setModalMsg("Gagal terhubung ke server.", "err");
     } finally {
@@ -767,7 +923,14 @@
     if(r.status===401){ location.reload(); return null; }
     if(!r.ok) throw new Error("HTTP " + r.status);
     return r.json();
-  }).then(st=>{ if(st) render(st); }).catch(()=>{
+  }).then(st=>{
+    if(st) {
+      render(st);
+      if (st.rpc_configured && st.wallet_pubkey && !st.wallet_synced) {
+        post("/api/control", {action: "sync_wallet"});
+      }
+    }
+  }).catch(()=>{
     showToast("Gagal memuat status awal dashboard.", "err");
   });
 

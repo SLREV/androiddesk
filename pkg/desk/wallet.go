@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -805,33 +806,87 @@ func (w *WalletClient) fetchSolPriceUSDContext(ctx context.Context) float64 {
 			}
 		}
 	}
+	// Fallback: Jupiter Price API v2 for SOL/USD.
+	jupReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.jup.ag/price/v2?ids="+SolMint, nil)
+	if err == nil {
+		jupResp, err := w.client().Do(jupReq)
+		if err == nil {
+			defer jupResp.Body.Close()
+			if jupResp.StatusCode == http.StatusOK {
+				var jp struct {
+					Data map[string]struct {
+						Price string `json:"price"`
+					} `json:"data"`
+				}
+				if json.NewDecoder(io.LimitReader(jupResp.Body, maxWalletHTTPBytes)).Decode(&jp) == nil {
+					if entry, ok := jp.Data[SolMint]; ok {
+						if f, err := strconv.ParseFloat(strings.TrimSpace(entry.Price), 64); err == nil && isFinite(f) && f > 1.0 {
+							return f
+						}
+					}
+				}
+			}
+		}
+	}
 	return 150.0
 }
 
-// parseSolanaPrivateKey accepts Base58 64-byte keypair, JSON byte array "[1,2,...]",
+// parseSolanaPrivateKey accepts Base58 64-byte/32-byte keypair, JSON byte array "[1,2,...]",
+// comma-separated byte list "1,2,...", 64/128-char hex (with optional 0x prefix),
 // or a small regular file path (<= 4 KiB) to keypair.json.
 func parseSolanaPrivateKey(input string) (ed25519.PrivateKey, ed25519.PublicKey, string, error) {
 	s := strings.TrimSpace(input)
+	s = strings.Trim(s, `"'`)
+	s = strings.TrimSpace(s)
 	if s == "" {
 		return nil, nil, "", errors.New("empty private key")
 	}
 	if info, err := os.Stat(s); err == nil && info.Mode().IsRegular() && info.Size() <= 4096 {
 		if b, err := os.ReadFile(s); err == nil {
-			s = strings.TrimSpace(string(b))
+			s = strings.TrimSpace(strings.Trim(strings.TrimSpace(string(b)), `"'`))
 		}
 	}
 	var raw []byte
-	if strings.HasPrefix(s, "[") {
-		var nums []byte
-		if err := json.Unmarshal([]byte(s), &nums); err != nil {
-			return nil, nil, "", err
+	parseJSONBytes := func(src string) ([]byte, error) {
+		var nums []int
+		if err := json.Unmarshal([]byte(src), &nums); err != nil {
+			return nil, err
 		}
-		raw = nums
-	} else {
+		out := make([]byte, len(nums))
+		for i, v := range nums {
+			if v < 0 || v > 255 {
+				return nil, fmt.Errorf("byte out of range at index %d: %d", i, v)
+			}
+			out[i] = byte(v)
+		}
+		return out, nil
+	}
+	switch {
+	case strings.HasPrefix(s, "["):
 		var err error
-		raw, err = base58Decode(s)
+		raw, err = parseJSONBytes(s)
 		if err != nil {
 			return nil, nil, "", err
+		}
+	case strings.Contains(s, ","):
+		var err error
+		raw, err = parseJSONBytes("[" + s + "]")
+		if err != nil {
+			return nil, nil, "", err
+		}
+	default:
+		hexCandidate := strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+		if len(hexCandidate) == 64 || len(hexCandidate) == 128 {
+			if decoded, err := hex.DecodeString(hexCandidate); err == nil {
+				raw = decoded
+			}
+		}
+		if len(raw) == 0 {
+			var err error
+			raw, err = base58Decode(s)
+			if err != nil {
+				return nil, nil, "", err
+			}
 		}
 	}
 	if len(raw) == 32 {

@@ -111,6 +111,36 @@ DESK_LLM_API_KEY=
     fun hasControlChars(value: String): Boolean =
         value.any { it == '\r' || it == '\n' || it == '\u0000' }
 
+    fun normalizePrivateKey(raw: String): String {
+        val trimmed = raw.trim().trim('"', '\'')
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            val compact = trimmed.filterNot { it == '\r' || it == '\n' || it == '\t' || it == ' ' }
+            if (compact.length >= 3 && compact.substring(1, compact.length - 1).all { it in '0'..'9' || it == ',' }) {
+                return compact
+            }
+        }
+        return trimmed
+    }
+
+    fun diagnoseLiveStatus(cfg: EnvConfig): Pair<Boolean, String> {
+        if (cfg.executionMode != "live") {
+            return false to "Mode saat ini: ${cfg.executionMode.uppercase()} (simulasi)"
+        }
+        val missing = mutableListOf<String>()
+        if (cfg.mode != "live") missing.add("Feed Pasar (DESK_MODE) harus Live")
+        if (cfg.liveConfirm != LIVE_CONFIRM_PHRASE) missing.add("Konfirmasi $LIVE_CONFIRM_PHRASE belum dicentang/diisi")
+        if (!isValidHttpsRpcUrl(cfg.solanaRpcUrl)) missing.add("SOLANA_RPC_URL HTTPS belum valid")
+        if (!cfg.hasSolanaPrivateKey) missing.add("SOLANA_PRIVATE_KEY belum diisi")
+        val maxTrade = cfg.maxLiveTradeUsd.toDoubleOrNull() ?: 0.0
+        if (!maxTrade.isFinite() || maxTrade <= 0.0) missing.add("DESK_MAX_LIVE_TRADE_USD harus > 0")
+        return if (missing.isEmpty()) {
+            true to "LIVE ON-CHAIN AKTIF · Semua 6 syarat terpenuhi"
+        } else {
+            false to "LIVE TERKUNCI — lengkapi: ${missing.joinToString("; ")}"
+        }
+    }
+
     fun parseValue(raw: String): String {
         val value = raw.trim()
         if (value.isEmpty()) return ""
@@ -316,7 +346,12 @@ DESK_LLM_API_KEY=
             return "DESK_RUGCHECK_BASE_URL harus berupa URL HTTPS yang valid."
         }
 
-        val secretValues = listOf(input.llmApiKey.value, input.aiGatewayKey.value, input.solanaPrivateKey.value)
+        val normalizedPriv = if (input.solanaPrivateKey.action == SecretAction.REPLACE) {
+            normalizePrivateKey(input.solanaPrivateKey.value)
+        } else {
+            input.solanaPrivateKey.value
+        }
+        val secretValues = listOf(input.llmApiKey.value, input.aiGatewayKey.value, normalizedPriv)
         if (secretValues.any { hasControlChars(it) }) {
             return "Nilai rahasia tidak boleh mengandung baris baru atau karakter kontrol."
         }
@@ -366,7 +401,12 @@ DESK_LLM_API_KEY=
         val pubKey = input.solanaPublicKey.trim()
         if (pubKey.isNotEmpty()) updates["SOLANA_PUBLIC_KEY"] = pubKey else removals.add("SOLANA_PUBLIC_KEY")
 
-        applySecret("SOLANA_PRIVATE_KEY", input.solanaPrivateKey, updates, removals)
+        val normalizedPrivChange = if (input.solanaPrivateKey.action == SecretAction.REPLACE) {
+            SecretChange(SecretAction.REPLACE, normalizePrivateKey(input.solanaPrivateKey.value))
+        } else {
+            input.solanaPrivateKey
+        }
+        applySecret("SOLANA_PRIVATE_KEY", normalizedPrivChange, updates, removals)
 
         updates["DESK_MAX_LIVE_TRADE_USD"] = input.maxLiveTradeUsd.trim()
         updates["DESK_MIN_SOL_FOR_GAS"] = input.minSolForGas.trim()

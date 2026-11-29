@@ -148,4 +148,57 @@ class EnvSettingsTest {
         assertEquals("https://api.mainnet-beta.solana.com", map["SOLANA_RPC_URL"])
         assertTrue(map.containsKey("AI_GATEWAY_API_KEY"))
     }
+
+    @Test
+    fun normalizePrivateKeyCompactsMultilineJsonArray() {
+        val multiline = "[\n  1, 2, 3,\n  4, 5, 6\n]"
+        assertEquals("[1,2,3,4,5,6]", EnvSettings.normalizePrivateKey(multiline))
+
+        val input = EnvFormInput(
+            mode = "live",
+            executionMode = "live",
+            liveConfirm = EnvSettings.LIVE_CONFIRM_PHRASE,
+            intervalSec = "30",
+            llmEnabled = false,
+            llmProvider = "vercel",
+            llmBaseUrl = "https://api.x.ai/v1",
+            llmModel = "openai/gpt-4o-mini",
+            llmCooldownSec = "300",
+            solanaRpcUrl = "https://mainnet.helius-rpc.com/?api-key=abc",
+            solanaPrivateKey = SecretChange(SecretAction.REPLACE, multiline)
+        )
+        assertNull(EnvSettings.validate(input))
+        val written = EnvSettings.apply("", input)
+        assertEquals("[1,2,3,4,5,6]", EnvSettings.parseMap(written)["SOLANA_PRIVATE_KEY"])
+    }
+
+    @Test
+    fun diagnoseLiveStatusReportsMissingLocksAndArmedState() {
+        val missing = EnvSettings.parse(
+            """
+            DESK_MODE=demo
+            DESK_EXECUTION_MODE=live
+            SOLANA_RPC_URL=https://api.mainnet-beta.solana.com
+            """.trimIndent()
+        )
+        val (armedMissing, msgMissing) = EnvSettings.diagnoseLiveStatus(missing)
+        assertFalse(armedMissing)
+        assertTrue(msgMissing.contains("DESK_MODE"))
+        assertTrue(msgMissing.contains(EnvSettings.LIVE_CONFIRM_PHRASE))
+        assertTrue(msgMissing.contains("SOLANA_PRIVATE_KEY"))
+
+        val ready = EnvSettings.parse(
+            """
+            DESK_MODE=live
+            DESK_EXECUTION_MODE=live
+            DESK_LIVE_CONFIRM=I_UNDERSTAND_REAL_MONEY
+            SOLANA_RPC_URL=https://api.mainnet-beta.solana.com
+            SOLANA_PRIVATE_KEY=[1,2,3]
+            DESK_MAX_LIVE_TRADE_USD=2
+            """.trimIndent()
+        )
+        val (armedReady, msgReady) = EnvSettings.diagnoseLiveStatus(ready)
+        assertTrue(armedReady)
+        assertTrue(msgReady.contains("AKTIF"))
+    }
 }
