@@ -299,8 +299,8 @@ func TestAICommandXAIXSearchVerifiesNewMintsAndDropsHallucinations(t *testing.T)
 	if rec.Picks[0].Mint != xRealMint || rec.Picks[0].Symbol != "WIF" || rec.Picks[0].LiquidityUSD != 450000 {
 		t.Fatalf("unexpected verified X pick: %+v", rec.Picks[0])
 	}
-	if rec.ForwardedCount != 1 {
-		t.Fatalf("expected ForwardedCount=1, got %d", rec.ForwardedCount)
+	if rec.ForwardedCnt != 1 {
+		t.Fatalf("expected ForwardedCnt=1, got %d", rec.ForwardedCnt)
 	}
 }
 
