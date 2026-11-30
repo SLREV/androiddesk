@@ -33,7 +33,12 @@ data class EnvConfig(
     val priorityFeeLamports: String = "50000",
     val txConfirmTimeoutSec: String = "45",
     val maxPriceImpactPct: String = "5",
-    val rugCheckBaseUrl: String = "https://api.rugcheck.xyz"
+    val rugCheckBaseUrl: String = "https://api.rugcheck.xyz",
+    val minLiquidityUsd: String = "40000",
+    val maxTop10Pct: String = "25",
+    val minLpLockedPct: String = "90",
+    val maxChange1hPct: String = "80",
+    val allowSafeToken2022: Boolean = false
 )
 
 data class EnvFormInput(
@@ -60,7 +65,12 @@ data class EnvFormInput(
     val txConfirmTimeoutSec: String = "45",
     val maxPriceImpactPct: String = "5",
     val rugCheckBaseUrl: String = "https://api.rugcheck.xyz",
-    val jupiterApiKey: SecretChange = SecretChange()
+    val jupiterApiKey: SecretChange = SecretChange(),
+    val minLiquidityUsd: String = "40000",
+    val maxTop10Pct: String = "25",
+    val minLpLockedPct: String = "90",
+    val maxChange1hPct: String = "80",
+    val allowSafeToken2022: Boolean = false
 )
 
 object EnvSettings {
@@ -220,7 +230,12 @@ DESK_LLM_API_KEY=
             priorityFeeLamports = map["DESK_PRIORITY_FEE_LAMPORTS"]?.ifBlank { null } ?: "50000",
             txConfirmTimeoutSec = map["DESK_TX_CONFIRM_TIMEOUT_SEC"]?.ifBlank { null } ?: "45",
             maxPriceImpactPct = map["DESK_MAX_PRICE_IMPACT_PCT"]?.ifBlank { null } ?: "5",
-            rugCheckBaseUrl = rugUrl
+            rugCheckBaseUrl = rugUrl,
+            minLiquidityUsd = map["DESK_MIN_LIQUIDITY_USD"]?.ifBlank { null } ?: "40000",
+            maxTop10Pct = map["DESK_MAX_TOP10_PCT"]?.ifBlank { null } ?: "25",
+            minLpLockedPct = map["DESK_MIN_LP_LOCKED_PCT"]?.ifBlank { null } ?: "90",
+            maxChange1hPct = map["DESK_MAX_CHANGE_1H_PCT"]?.ifBlank { null } ?: "80",
+            allowSafeToken2022 = map["DESK_ALLOW_SAFE_TOKEN2022"]?.trim().equals("true", ignoreCase = true)
         )
     }
 
@@ -349,6 +364,26 @@ DESK_LLM_API_KEY=
             return "DESK_RUGCHECK_BASE_URL harus berupa URL HTTPS yang valid."
         }
 
+        val minLiq = input.minLiquidityUsd.trim().toDoubleOrNull()
+        if (minLiq == null || !minLiq.isFinite() || minLiq < 5000.0 || minLiq > 500000.0) {
+            return "Min Likuiditas USD harus antara 5000 dan 500000."
+        }
+
+        val maxTop10 = input.maxTop10Pct.trim().toDoubleOrNull()
+        if (maxTop10 == null || !maxTop10.isFinite() || maxTop10 < 10.0 || maxTop10 > 50.0) {
+            return "Maks Top 10 Holder (%) harus antara 10 dan 50."
+        }
+
+        val minLp = input.minLpLockedPct.trim().toDoubleOrNull()
+        if (minLp == null || !minLp.isFinite() || minLp < 50.0 || minLp > 100.0) {
+            return "Min LP Locked/Burned (%) harus antara 50 dan 100."
+        }
+
+        val maxChg1h = input.maxChange1hPct.trim().toDoubleOrNull()
+        if (maxChg1h == null || !maxChg1h.isFinite() || maxChg1h < 20.0 || maxChg1h > 300.0) {
+            return "Maks Pump 1 Jam (%) harus antara 20 dan 300."
+        }
+
         val normalizedPriv = if (input.solanaPrivateKey.action == SecretAction.REPLACE) {
             normalizePrivateKey(input.solanaPrivateKey.value)
         } else {
@@ -423,6 +458,11 @@ DESK_LLM_API_KEY=
         updates["DESK_MAX_PRICE_IMPACT_PCT"] = input.maxPriceImpactPct.trim()
         val rugUrl = input.rugCheckBaseUrl.trim()
         if (rugUrl.isNotEmpty()) updates["DESK_RUGCHECK_BASE_URL"] = rugUrl else removals.add("DESK_RUGCHECK_BASE_URL")
+        updates["DESK_MIN_LIQUIDITY_USD"] = input.minLiquidityUsd.trim()
+        updates["DESK_MAX_TOP10_PCT"] = input.maxTop10Pct.trim()
+        updates["DESK_MIN_LP_LOCKED_PCT"] = input.minLpLockedPct.trim()
+        updates["DESK_MAX_CHANGE_1H_PCT"] = input.maxChange1hPct.trim()
+        updates["DESK_ALLOW_SAFE_TOKEN2022"] = if (input.allowSafeToken2022) "true" else "false"
 
         return updateRawText(existingText, updates, removals)
     }

@@ -32,20 +32,33 @@ const (
 	DefaultTxConfirmSec    = 45
 	MinTxConfirmSec        = 10
 	MaxTxConfirmSec        = 180
-	DefaultMaxPriceImpact  = 5.0
-	MinLiveSolForGas       = 0.005
-	MaxLiveTradeCapUSD     = 10000.0
-	MaxEnvFileBytes        = 65536
-	DexScreenerBoostsURL    = "https://api.dexscreener.com/token-boosts/latest/v1"
-	DexScreenerTopBoostsURL = "https://api.dexscreener.com/token-boosts/top/v1"
-	DexScreenerProfilesURL  = "https://api.dexscreener.com/token-profiles/latest/v1"
-	DexScreenerPairsURL     = "https://api.dexscreener.com/latest/dex/tokens/"
-	JupiterQuoteURL      = "https://lite-api.jup.ag/swap/v1/quote"
-	JupiterSwapURL       = "https://lite-api.jup.ag/swap/v1/swap"
-	JupiterAPIQuoteURL   = "https://api.jup.ag/swap/v1/quote"
-	JupiterAPISwapURL    = "https://api.jup.ag/swap/v1/swap"
-	SolMint              = "So11111111111111111111111111111111111111112"
-	UsdcMint             = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+	DefaultMaxPriceImpact    = 5.0
+	DefaultMinLiquidityUSD   = 40000.0
+	MinAllowedLiquidityUSD   = 5000.0
+	MaxAllowedLiquidityUSD   = 500000.0
+	DefaultMaxTop10Pct       = 25.0
+	MinAllowedTop10Pct       = 10.0
+	MaxAllowedTop10Pct       = 50.0
+	DefaultMinLPLockedPct    = 90.0
+	MinAllowedLPLockedPct    = 50.0
+	DefaultMaxChange1hPct    = 80.0
+	MinAllowedChange1hPct    = 20.0
+	MaxAllowedChange1hPct    = 300.0
+	MinLiveSolForGas         = 0.005
+	MaxLiveTradeCapUSD       = 10000.0
+	MaxEnvFileBytes          = 65536
+	DexScreenerBoostsURL     = "https://api.dexscreener.com/token-boosts/latest/v1"
+	DexScreenerTopBoostsURL  = "https://api.dexscreener.com/token-boosts/top/v1"
+	DexScreenerProfilesURL   = "https://api.dexscreener.com/token-profiles/latest/v1"
+	DexScreenerPairsURL      = "https://api.dexscreener.com/latest/dex/tokens/"
+	GeckoTerminalTrendingURL = "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools"
+	JupiterQuoteURL          = "https://lite-api.jup.ag/swap/v1/quote"
+	JupiterSwapURL           = "https://lite-api.jup.ag/swap/v1/swap"
+	JupiterAPIQuoteURL       = "https://api.jup.ag/swap/v1/quote"
+	JupiterAPISwapURL        = "https://api.jup.ag/swap/v1/swap"
+	SolMint                  = "So11111111111111111111111111111111111111112"
+	UsdcMint                 = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+	UsdtMint                 = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
 	VercelGatewayBaseURL = "https://ai-gateway.vercel.sh/v1"
 )
 
@@ -97,6 +110,11 @@ type Config struct {
 	PriorityFeeLamports int
 	TxConfirmTimeoutSec int
 	MaxPriceImpactPct   float64
+	MinLiquidityUSD     float64
+	MaxTop10Pct         float64
+	MinLPLockedPct      float64
+	MaxChange1hPct      float64
+	AllowSafeToken2022  bool
 }
 
 // ValidateHTTPSURL enforces an HTTPS endpoint with a non-empty host and no credentials, query, or fragment.
@@ -503,6 +521,35 @@ func LoadConfig(envPath string) *Config {
 		maxPriceImpact = 25.0
 	}
 
+	minLiquidityUSD := getEnvFloat("DESK_MIN_LIQUIDITY_USD", DefaultMinLiquidityUSD)
+	if minLiquidityUSD < MinAllowedLiquidityUSD {
+		minLiquidityUSD = MinAllowedLiquidityUSD
+	} else if minLiquidityUSD > MaxAllowedLiquidityUSD {
+		minLiquidityUSD = MaxAllowedLiquidityUSD
+	}
+
+	maxTop10Pct := getEnvFloat("DESK_MAX_TOP10_PCT", DefaultMaxTop10Pct)
+	if maxTop10Pct < MinAllowedTop10Pct {
+		maxTop10Pct = MinAllowedTop10Pct
+	} else if maxTop10Pct > MaxAllowedTop10Pct {
+		maxTop10Pct = MaxAllowedTop10Pct
+	}
+
+	minLPLockedPct := getEnvFloat("DESK_MIN_LP_LOCKED_PCT", DefaultMinLPLockedPct)
+	if minLPLockedPct < MinAllowedLPLockedPct {
+		minLPLockedPct = MinAllowedLPLockedPct
+	} else if minLPLockedPct > 100.0 {
+		minLPLockedPct = 100.0
+	}
+
+	maxChange1hPct := getEnvFloat("DESK_MAX_CHANGE_1H_PCT", DefaultMaxChange1hPct)
+	if maxChange1hPct < MinAllowedChange1hPct {
+		maxChange1hPct = MinAllowedChange1hPct
+	} else if maxChange1hPct > MaxAllowedChange1hPct {
+		maxChange1hPct = MaxAllowedChange1hPct
+	}
+	allowSafeToken2022 := strings.EqualFold(strings.TrimSpace(os.Getenv("DESK_ALLOW_SAFE_TOKEN2022")), "true")
+
 	llmGate := strings.ToLower(strings.TrimSpace(getEnv("DESK_LLM_GATE", "advisory")))
 	if llmGate != "veto" {
 		llmGate = "advisory"
@@ -556,6 +603,11 @@ func LoadConfig(envPath string) *Config {
 		PriorityFeeLamports: priorityFee,
 		TxConfirmTimeoutSec: txConfirmSec,
 		MaxPriceImpactPct:   maxPriceImpact,
+		MinLiquidityUSD:     minLiquidityUSD,
+		MaxTop10Pct:         maxTop10Pct,
+		MinLPLockedPct:      minLPLockedPct,
+		MaxChange1hPct:      maxChange1hPct,
+		AllowSafeToken2022:  allowSafeToken2022,
 	}
 	if cfg.Mode != "live" {
 		cfg.Mode = "demo"
