@@ -66,6 +66,7 @@ type Crew struct {
 	dexFeedURLs      []string // optional override for tests
 	dexPairsBaseURL  string   // optional override for tests
 	geckoTrendingURL string   // optional override for tests
+	geckoNewPoolsURL string   // optional override for tests
 }
 
 type filterThresholds struct {
@@ -1196,6 +1197,132 @@ func (c *Crew) fetchGeckoTerminalTrendingMintsContext(ctx context.Context, limit
 	return parseGeckoTerminalTrendingMints(resp.Body, limit)
 }
 
+// isGraduatedSolanaDex returns true for graduated Solana AMM/CLMM DEXes (PumpSwap, Raydium,
+// Meteora, Orca, etc.) routable on Jupiter v6, and false for pre-migration bonding curves.
+func isGraduatedSolanaDex(dexID string) bool {
+	d := strings.ToLower(strings.TrimSpace(dexID))
+	if d == "" {
+		return true
+	}
+	if strings.Contains(d, "bonding") || strings.Contains(d, "moonshot") || strings.Contains(d, "boop") {
+		return false
+	}
+	switch d {
+	case "pump-fun", "pumpfun", "pump_fun", "letsbonk":
+		return false
+	}
+	if strings.HasPrefix(d, "pumpswap") || strings.HasPrefix(d, "pump-swap") || strings.HasPrefix(d, "pump_swap") || strings.HasPrefix(d, "pump-amm") {
+		return true
+	}
+	if strings.HasPrefix(d, "raydium") || strings.HasPrefix(d, "meteora") || strings.HasPrefix(d, "orca") || strings.HasPrefix(d, "whirlpool") || strings.HasPrefix(d, "fluxbeam") || strings.HasPrefix(d, "lifinity") {
+		return true
+	}
+	return false
+}
+
+func parseGeckoTerminalNewPoolsMints(body io.Reader, limit int, minLiqUSD, maxAgeMin float64, now time.Time) []string {
+	var payload struct {
+		Data []struct {
+			Attributes struct {
+				ReserveInUSD  string `json:"reserve_in_usd"`
+				PoolCreatedAt string `json:"pool_created_at"`
+			} `json:"attributes"`
+			Relationships struct {
+				BaseToken struct {
+					Data struct {
+						ID string `json:"id"`
+					} `json:"data"`
+				} `json:"base_token"`
+				Dex struct {
+					Data struct {
+						ID string `json:"id"`
+					} `json:"data"`
+				} `json:"dex"`
+			} `json:"relationships"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(body, maxDexHTTPBytes)).Decode(&payload); err != nil {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool, len(payload.Data))
+	for _, item := range payload.Data {
+		if !isGraduatedSolanaDex(item.Relationships.Dex.Data.ID) {
+			continue
+		}
+		// Pre-filter obvious dust pools using a 50% margin; exact MinLiquidityUSD is enforced later on DexScreener data.
+		if minLiqUSD > 0 && strings.TrimSpace(item.Attributes.ReserveInUSD) != "" {
+			if reserve, err := strconv.ParseFloat(strings.TrimSpace(item.Attributes.ReserveInUSD), 64); err == nil && isFinite(reserve) && reserve > 0 && reserve < minLiqUSD*0.5 {
+				continue
+			}
+		}
+		if maxAgeMin > 0 && strings.TrimSpace(item.Attributes.PoolCreatedAt) != "" {
+			if createdAt, err := time.Parse(time.RFC3339, strings.TrimSpace(item.Attributes.PoolCreatedAt)); err == nil {
+				if ageMin := now.Sub(createdAt).Minutes(); ageMin > maxAgeMin {
+					continue
+				}
+			}
+		}
+		rawID := strings.TrimSpace(item.Relationships.BaseToken.Data.ID)
+		mint := strings.TrimPrefix(rawID, "solana_")
+		if !isValidSolanaMint(mint) || seen[mint] {
+			continue
+		}
+		if mint == SolMint || mint == UsdcMint || mint == UsdtMint {
+			continue
+		}
+		seen[mint] = true
+		out = append(out, mint)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func (c *Crew) fetchGeckoTerminalNewPoolsMintsContext(ctx context.Context, limit int) []string {
+	if c.httpClient == nil {
+		return nil
+	}
+	c.mu.RLock()
+	cfg := c.cfg
+	c.mu.RUnlock()
+	enabled := cfg != nil && cfg.TrenchesEnabled
+	if !enabled {
+		return nil
+	}
+	endpoint := strings.TrimSpace(c.geckoNewPoolsURL)
+	// Keep offline test mocks deterministic when custom DexScreener test feeds are injected
+	// unless geckoNewPoolsURL is explicitly configured.
+	if len(c.dexFeedURLs) > 0 && endpoint == "" {
+		return nil
+	}
+	if endpoint == "" {
+		endpoint = GeckoTerminalNewPoolsURL
+	}
+	ft := filterThresholdsFromConfig(cfg)
+	maxAgeMin := DefaultTrenchesMaxAgeMin
+	if cfg != nil && isFinite(cfg.TrenchesMaxAgeMin) && cfg.TrenchesMaxAgeMin >= MinAllowedTrenchesAgeMin {
+		maxAgeMin = cfg.TrenchesMaxAgeMin
+	}
+	gCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(gCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil
+	}
+	setStandardJSONHeaders(req)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	return parseGeckoTerminalNewPoolsMints(resp.Body, limit, ft.MinLiquidityUSD, maxAgeMin, time.Now())
+}
+
 func (c *Crew) fetchDexFeedMintsContext(ctx context.Context, feedURL string, limit int) []string {
 	if c.httpClient == nil {
 		return nil
@@ -1354,7 +1481,14 @@ func (c *Crew) discoverLiveCandidatesContext(ctx context.Context, explicitMints 
 		enqueue(w.Mint, "ai_watchlist")
 	}
 
-	// 3. Organic Solana trending pools from GeckoTerminal (real liquid volume, no API key needed).
+	// 3. Opt-in Graduated Trenches feed (fresh PumpSwap/Raydium/Meteora/Orca pools from GeckoTerminal new_pools).
+	if ctx.Err() == nil && len(queue) < maxDiscoveryMints {
+		for _, m := range c.fetchGeckoTerminalNewPoolsMintsContext(ctx, 10) {
+			enqueue(m, "trenches")
+		}
+	}
+
+	// 4. Organic Solana trending pools from GeckoTerminal (real liquid volume, no API key needed).
 	if ctx.Err() == nil && len(queue) < maxDiscoveryMints {
 		for _, m := range c.fetchGeckoTerminalTrendingMintsContext(ctx, 12) {
 			enqueue(m, "geckoterminal")

@@ -586,6 +586,19 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(allowT22Check)
 
+        val trenchesEnabledCheck = CheckBox(this).apply {
+            text = "Aktifkan Feed Trenches (Graduated New Pools · PumpSwap / Raydium / Meteora; bukan bonding curve, tetap wajib lolos RPC + RugCheck)"
+            isChecked = parsed.trenchesEnabled
+        }
+        container.addView(trenchesEnabledCheck)
+
+        container.addView(fieldLabel("Maks Umur Pool Trenches (menit · 0–1440, 0 = tanpa batas)"))
+        val trenchesMaxAgeInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(parsed.trenchesMaxAgeMin)
+        }
+        container.addView(trenchesMaxAgeInput)
+
         val filterPresetRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(4), 0, dp(4))
@@ -625,6 +638,21 @@ class MainActivity : AppCompatActivity() {
             }
         }, eqBtnParams())
         container.addView(filterPresetRow)
+
+        container.addView(Button(this).apply {
+            text = "Preset Trenches Graduated (\$10k · 180 menit)"
+            isAllCaps = false
+            setOnClickListener {
+                minLiqInput.setText("10000")
+                maxTop10Input.setText("40")
+                minLpInput.setText("70")
+                maxChg1hInput.setText("150")
+                allowT22Check.isChecked = true
+                trenchesEnabledCheck.isChecked = true
+                trenchesMaxAgeInput.setText("180")
+                Toast.makeText(this@MainActivity, "Preset Trenches Graduated diterapkan (Mint/Freeze & RugCheck tetap wajib). Klik Simpan.", Toast.LENGTH_SHORT).show()
+            }
+        })
 
         // --- Section 2: API LLM ---
         container.addView(sectionHeader("2. API LLM (Risk Gate)"))
@@ -943,7 +971,9 @@ class MainActivity : AppCompatActivity() {
                     xaiXSearch = xaiXSearchCheck.isChecked,
                     xaiWebSearch = xaiWebSearchCheck.isChecked,
                     xaiAllowedHandles = xaiHandlesInput.text.toString(),
-                    xaiApiKey = buildSecretChange(xaiKeyInput.text.toString(), clearXaiDirectCheck.isChecked)
+                    xaiApiKey = buildSecretChange(xaiKeyInput.text.toString(), clearXaiDirectCheck.isChecked),
+                    trenchesEnabled = trenchesEnabledCheck.isChecked,
+                    trenchesMaxAgeMin = trenchesMaxAgeInput.text.toString()
                 )
                 val validationError = EnvSettings.validate(form)
                 if (validationError != null) {

@@ -565,6 +565,8 @@ func (s *Server) buildSettingsSnapshot() SettingsSnapshot {
 		MinLPLockedPct:      cfg.MinLPLockedPct,
 		MaxChange1hPct:      cfg.MaxChange1hPct,
 		AllowSafeToken2022:  cfg.AllowSafeToken2022,
+		TrenchesEnabled:     cfg.TrenchesEnabled,
+		TrenchesMaxAgeMin:   cfg.TrenchesMaxAgeMin,
 		LiveArmed:           armed,
 		LiveStatus:          liveStatus,
 		EnvWritable:         strings.TrimSpace(cfg.EnvPath) != "",
@@ -981,6 +983,17 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		if req.AllowSafeToken2022 != nil {
 			updates["DESK_ALLOW_SAFE_TOKEN2022"] = strconv.FormatBool(*req.AllowSafeToken2022)
 		}
+		if req.TrenchesEnabled != nil {
+			updates["DESK_TRENCHES_ENABLED"] = strconv.FormatBool(*req.TrenchesEnabled)
+		}
+		if req.TrenchesMaxAgeMin != nil {
+			v := *req.TrenchesMaxAgeMin
+			if !isFinite(v) || v < MinAllowedTrenchesAgeMin || v > MaxAllowedTrenchesAgeMin {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("DESK_TRENCHES_MAX_AGE_MIN harus antara %.0f dan %.0f menit", MinAllowedTrenchesAgeMin, MaxAllowedTrenchesAgeMin))
+				return
+			}
+			updates["DESK_TRENCHES_MAX_AGE_MIN"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
 
 		if err := UpdateDotEnvFile(cur.EnvPath, updates, removals); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "gagal menyimpan .env: "+err.Error())
@@ -1151,6 +1164,8 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 		"llm_provider":         cfg.LLMProvider,
 		"llm_model":            cfg.LLMModel,
 		"xai_x_search":         cfg.LLMProvider == "xai" && cfg.XAIXSearch,
+		"trenches_enabled":     cfg.TrenchesEnabled,
+		"trenches_max_age_min": cfg.TrenchesMaxAgeMin,
 		"rpc_configured":       rpcConfigured,
 		"wallet_pubkey":        walletPub,
 		"has_signer":           hasSigner,

@@ -231,6 +231,7 @@
       <button class="ai-chip" type="button" data-ai-prompt="Cek koin Solana paling potensial di DexScreener berdasarkan buy/sell 5m, volume 5m & 1h, likuiditas, dan market cap, lalu teruskan yang terbaik ke agent Scout dan Analyst.">🔥 Koin Potensial DexScreener</button>
       <button class="ai-chip" type="button" data-ai-prompt="Cari memecoin Solana dengan tekanan beli 5 menit kuat (buys > sells) dan lonjakan volume 5m namun belum pump berlebih (+80% 1h), infokan ke Scout & Analyst.">⚡ Momentum 5 Menit</button>
       <button class="ai-chip" type="button" data-ai-prompt="Cek sentimen X (Twitter) 48 jam terakhir untuk kandidat DexScreener & cari memecoin Solana viral organik di X (hindari indikasi rug/farm), lalu teruskan ke Scout & Analyst.">𝕏 Sentimen &amp; Viral X</button>
+      <button class="ai-chip" type="button" data-ai-prompt="Analisa koin baru dari Trenches Graduated (PumpSwap/Raydium/Meteora) yang berlikuiditas sehat, tekanan beli 5m kuat, dan belum distribusi, lalu teruskan yang terbaik ke Scout & Analyst.">🕳️ Scan Trenches Graduated</button>
       <button class="ai-chip" type="button" data-ai-prompt="Seleksi koin likuiditas > $60k dengan rasio buy/sell sehat dan hindari koin yang mulai distribusi. Jadikan ini fokus analisa rutin Analyst.">🛡 Filter Ketat &amp; Aturan Rutin</button>
     </div>
     <textarea id="aiPromptInput" class="ai-input" maxlength="600" placeholder="Tulis perintah ke AI (contoh: cek koin potensial di DexScreener dan infokan ke Scout/Analyst, atau tempel alamat mint Solana)…"></textarea>
@@ -355,6 +356,7 @@
             <button class="btn sm" type="button" id="presetFilterStrict">Ketat ($40k)</button>
             <button class="btn sm pri" type="button" id="presetFilterBalanced">Seimbang ($15k)</button>
             <button class="btn sm" type="button" id="presetFilterActive">Aktif ($10k)</button>
+            <button class="btn sm" type="button" id="presetFilterTrenches">🕳️ Trenches ($10k)</button>
           </div>
         </div>
         <div class="field-row">
@@ -381,6 +383,14 @@
           <input id="sAllowT22" type="checkbox">
           <span><strong>Izinkan Token-2022 Aman</strong> (hanya ekstensi metadata; TransferHook, PermanentDelegate &amp; TransferFee tetap diblokir)</span>
         </label>
+        <label class="check-row">
+          <input id="sTrenchesEnabled" type="checkbox">
+          <span><strong>Aktifkan Feed Trenches (Graduated New Pools)</strong> — radar pool baru lulus ke PumpSwap / Raydium / Meteora (bukan bonding curve; tetap wajib lolos RPC + RugCheck + Jupiter)</span>
+        </label>
+        <div class="field">
+          <label for="sTrenchesMaxAge">Maks Umur Pool Trenches (menit · 0–1440, 0 = tanpa batas)</label>
+          <input id="sTrenchesMaxAge" type="number" min="0" max="1440" step="15" value="360">
+        </div>
       </div>
 
       <div class="tab-panel" id="panel-ai">
@@ -797,9 +807,12 @@
   function renderAICommandSection(st){
     const modelTag = $("#aiCmdModelTag");
     if (st.llm_configured && st.llm_model) {
-      modelTag.textContent = st.xai_x_search ? (st.llm_model + " · X Search") : st.llm_model;
+      const badges = [st.llm_model];
+      if (st.xai_x_search) badges.push("X Search");
+      if (st.trenches_enabled) badges.push("Trenches");
+      modelTag.textContent = badges.join(" · ");
     } else {
-      modelTag.textContent = "Atur API AI di ⚙";
+      modelTag.textContent = st.trenches_enabled ? "Trenches ON · Atur AI di ⚙" : "Atur API AI di ⚙";
     }
 
     const dirBar = $("#aiDirectiveBar");
@@ -1182,6 +1195,11 @@
   $("#presetFilterStrict").onclick = ()=> applyFilterPreset(40000, 25, 90, 80, false, "Ketat");
   $("#presetFilterBalanced").onclick = ()=> applyFilterPreset(15000, 35, 80, 120, true, "Seimbang");
   $("#presetFilterActive").onclick = ()=> applyFilterPreset(10000, 40, 70, 150, true, "Aktif");
+  $("#presetFilterTrenches").onclick = ()=>{
+    applyFilterPreset(10000, 40, 70, 150, true, "Trenches Graduated");
+    $("#sTrenchesEnabled").checked = true;
+    $("#sTrenchesMaxAge").value = 180;
+  };
 
   $("#testLlmBtn").onclick = async ()=>{
     const box = $("#llmDiagBox");
@@ -1256,6 +1274,8 @@
       $("#sMinLP").value = s.min_lp_locked_pct ?? 90;
       $("#sMaxChg1h").value = s.max_change_1h_pct ?? 80;
       $("#sAllowT22").checked = !!s.allow_safe_token2022;
+      $("#sTrenchesEnabled").checked = !!s.trenches_enabled;
+      $("#sTrenchesMaxAge").value = s.trenches_max_age_min ?? 360;
 
       const box = $("#liveStatusBox");
       box.textContent = (s.live_armed ? "ON-CHAIN LIVE ARMED: " : "LIVE LOCK: ") + (s.live_status || "");
@@ -1332,6 +1352,8 @@
       min_lp_locked_pct: Number($("#sMinLP").value),
       max_change_1h_pct: Number($("#sMaxChg1h").value),
       allow_safe_token2022: $("#sAllowT22").checked,
+      trenches_enabled: $("#sTrenchesEnabled").checked,
+      trenches_max_age_min: Number($("#sTrenchesMaxAge").value),
       llm_enabled: $("#sLlmEnabled").checked,
       llm_provider: $("#sProvider").value,
       llm_gate: $("#sLlmGate").value,

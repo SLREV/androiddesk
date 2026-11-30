@@ -257,4 +257,32 @@ class EnvSettingsTest {
         // Invalid handles rejected
         assertNotNull(EnvSettings.validate(input.copy(xaiAllowedHandles = "!!!bad!!!")))
     }
+
+    @Test
+    fun trenchesSettingsParseValidateAndApply() {
+        val input = EnvFormInput(
+            mode = "live",
+            executionMode = "paper",
+            intervalSec = "8",
+            llmEnabled = false,
+            llmProvider = "openai-compatible",
+            llmBaseUrl = "https://openrouter.ai/api/v1",
+            llmModel = "openai/gpt-4o-mini",
+            llmCooldownSec = "300",
+            trenchesEnabled = true,
+            trenchesMaxAgeMin = "180"
+        )
+        assertNull(EnvSettings.validate(input))
+        assertNotNull(EnvSettings.validate(input.copy(trenchesMaxAgeMin = "-1")))
+        assertNotNull(EnvSettings.validate(input.copy(trenchesMaxAgeMin = "2000")))
+
+        val written = EnvSettings.apply("DESK_MODE=live\n", input)
+        val map = EnvSettings.parseMap(written)
+        assertEquals("true", map["DESK_TRENCHES_ENABLED"])
+        assertEquals("180", map["DESK_TRENCHES_MAX_AGE_MIN"])
+
+        val cfg = EnvSettings.parse(written)
+        assertTrue(cfg.trenchesEnabled)
+        assertEquals("180", cfg.trenchesMaxAgeMin)
+    }
 }

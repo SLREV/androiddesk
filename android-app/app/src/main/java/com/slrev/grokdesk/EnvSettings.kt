@@ -42,7 +42,9 @@ data class EnvConfig(
     val xaiModel: String = "grok-4-1-fast",
     val xaiXSearch: Boolean = true,
     val xaiWebSearch: Boolean = false,
-    val xaiAllowedHandles: String = ""
+    val xaiAllowedHandles: String = "",
+    val trenchesEnabled: Boolean = false,
+    val trenchesMaxAgeMin: String = "360"
 )
 
 data class EnvFormInput(
@@ -79,7 +81,9 @@ data class EnvFormInput(
     val xaiXSearch: Boolean = true,
     val xaiWebSearch: Boolean = false,
     val xaiAllowedHandles: String = "",
-    val xaiApiKey: SecretChange = SecretChange()
+    val xaiApiKey: SecretChange = SecretChange(),
+    val trenchesEnabled: Boolean = false,
+    val trenchesMaxAgeMin: String = "360"
 )
 
 object EnvSettings {
@@ -254,7 +258,9 @@ DESK_LLM_API_KEY=
             xaiModel = map["DESK_XAI_MODEL"]?.ifBlank { null } ?: DEFAULT_XAI_MODEL,
             xaiXSearch = !map["DESK_XAI_X_SEARCH"]?.trim().equals("false", ignoreCase = true),
             xaiWebSearch = map["DESK_XAI_WEB_SEARCH"]?.trim().equals("true", ignoreCase = true),
-            xaiAllowedHandles = map["DESK_XAI_ALLOWED_HANDLES"]?.trim() ?: ""
+            xaiAllowedHandles = map["DESK_XAI_ALLOWED_HANDLES"]?.trim() ?: "",
+            trenchesEnabled = map["DESK_TRENCHES_ENABLED"]?.trim().equals("true", ignoreCase = true),
+            trenchesMaxAgeMin = map["DESK_TRENCHES_MAX_AGE_MIN"]?.ifBlank { null } ?: "360"
         )
     }
 
@@ -426,6 +432,11 @@ DESK_LLM_API_KEY=
             return "Maks Pump 1 Jam (%) harus antara 20 dan 300."
         }
 
+        val trenchesAge = input.trenchesMaxAgeMin.trim().toDoubleOrNull()
+        if (trenchesAge == null || !trenchesAge.isFinite() || trenchesAge < 0.0 || trenchesAge > 1440.0) {
+            return "Maks Umur Pool Trenches harus antara 0 dan 1440 menit."
+        }
+
         val normalizedPriv = if (input.solanaPrivateKey.action == SecretAction.REPLACE) {
             normalizePrivateKey(input.solanaPrivateKey.value)
         } else {
@@ -531,6 +542,8 @@ DESK_LLM_API_KEY=
         updates["DESK_MIN_LP_LOCKED_PCT"] = input.minLpLockedPct.trim()
         updates["DESK_MAX_CHANGE_1H_PCT"] = input.maxChange1hPct.trim()
         updates["DESK_ALLOW_SAFE_TOKEN2022"] = if (input.allowSafeToken2022) "true" else "false"
+        updates["DESK_TRENCHES_ENABLED"] = if (input.trenchesEnabled) "true" else "false"
+        updates["DESK_TRENCHES_MAX_AGE_MIN"] = input.trenchesMaxAgeMin.trim()
 
         return updateRawText(existingText, updates, removals)
     }

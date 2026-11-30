@@ -44,6 +44,9 @@ const (
 	DefaultMaxChange1hPct    = 80.0
 	MinAllowedChange1hPct    = 20.0
 	MaxAllowedChange1hPct    = 300.0
+	DefaultTrenchesMaxAgeMin = 360.0
+	MinAllowedTrenchesAgeMin = 0.0
+	MaxAllowedTrenchesAgeMin = 1440.0
 	MinLiveSolForGas         = 0.005
 	MaxLiveTradeCapUSD       = 10000.0
 	MaxEnvFileBytes          = 65536
@@ -52,6 +55,7 @@ const (
 	DexScreenerProfilesURL   = "https://api.dexscreener.com/token-profiles/latest/v1"
 	DexScreenerPairsURL      = "https://api.dexscreener.com/latest/dex/tokens/"
 	GeckoTerminalTrendingURL = "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools"
+	GeckoTerminalNewPoolsURL = "https://api.geckoterminal.com/api/v2/networks/solana/new_pools"
 	JupiterQuoteURL          = "https://lite-api.jup.ag/swap/v1/quote"
 	JupiterSwapURL           = "https://lite-api.jup.ag/swap/v1/swap"
 	JupiterAPIQuoteURL       = "https://api.jup.ag/swap/v1/quote"
@@ -123,6 +127,8 @@ type Config struct {
 	MinLPLockedPct      float64
 	MaxChange1hPct      float64
 	AllowSafeToken2022  bool
+	TrenchesEnabled     bool
+	TrenchesMaxAgeMin   float64
 }
 
 // ValidateHTTPSURL enforces an HTTPS endpoint with a non-empty host and no credentials, query, or fragment.
@@ -568,6 +574,13 @@ func LoadConfig(envPath string) *Config {
 		maxChange1hPct = MaxAllowedChange1hPct
 	}
 	allowSafeToken2022 := strings.EqualFold(getEnv("DESK_ALLOW_SAFE_TOKEN2022", "false"), "true")
+	trenchesEnabled := strings.EqualFold(getEnv("DESK_TRENCHES_ENABLED", "false"), "true")
+	trenchesMaxAgeMin := getEnvFloat("DESK_TRENCHES_MAX_AGE_MIN", DefaultTrenchesMaxAgeMin)
+	if trenchesMaxAgeMin < MinAllowedTrenchesAgeMin {
+		trenchesMaxAgeMin = MinAllowedTrenchesAgeMin
+	} else if trenchesMaxAgeMin > MaxAllowedTrenchesAgeMin {
+		trenchesMaxAgeMin = MaxAllowedTrenchesAgeMin
+	}
 
 	llmGate := strings.ToLower(strings.TrimSpace(getEnv("DESK_LLM_GATE", "advisory")))
 	if llmGate != "veto" {
@@ -633,6 +646,8 @@ func LoadConfig(envPath string) *Config {
 		MinLPLockedPct:      minLPLockedPct,
 		MaxChange1hPct:      maxChange1hPct,
 		AllowSafeToken2022:  allowSafeToken2022,
+		TrenchesEnabled:     trenchesEnabled,
+		TrenchesMaxAgeMin:   trenchesMaxAgeMin,
 	}
 	if cfg.Mode != "live" {
 		cfg.Mode = "demo"
