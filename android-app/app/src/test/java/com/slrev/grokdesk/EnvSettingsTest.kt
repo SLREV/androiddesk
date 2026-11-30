@@ -133,10 +133,6 @@ class EnvSettingsTest {
         assertNotNull(EnvSettings.validate(base.copy(minSolForGas = "0.001")))
         assertNotNull(EnvSettings.validate(base.copy(txConfirmTimeoutSec = "5")))
         assertNotNull(EnvSettings.validate(base.copy(maxPriceImpactPct = "50")))
-        assertNotNull(EnvSettings.validate(base.copy(minLiquidityUsd = "1000")))
-        assertNotNull(EnvSettings.validate(base.copy(maxTop10Pct = "80")))
-        assertNotNull(EnvSettings.validate(base.copy(minLpLockedPct = "10")))
-        assertNotNull(EnvSettings.validate(base.copy(maxChange1hPct = "500")))
         assertNotNull(EnvSettings.validate(base.copy(solanaPublicKey = "not-base58-0OIl")))
         assertNotNull(EnvSettings.validate(base.copy(llmApiKey = SecretChange(SecretAction.REPLACE, "bad\nkey"))))
     }

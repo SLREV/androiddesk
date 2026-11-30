@@ -501,6 +501,28 @@
   </div>
 </div>
 
+<div class="modal-bg" id="closeModal" role="dialog" aria-modal="true" aria-labelledby="closeModalTitle">
+  <div class="modal" style="max-width:420px">
+    <div class="modal-head">
+      <div>
+        <h3 id="closeModalTitle">Konfirmasi Tutup Posisi</h3>
+        <div class="muted" style="font-size:11.5px" id="closeModalSub">Eksekusi jual on-chain via Jupiter</div>
+      </div>
+      <button class="btn sm" type="button" id="closeModalX">✕</button>
+    </div>
+    <div class="modal-body" style="padding:16px 18px">
+      <div id="closeModalText" style="font-size:13.5px;line-height:1.5"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="modal-msg" id="closeModalMsg"></span>
+      <div style="display:flex;gap:8px">
+        <button class="btn" type="button" id="cancelCloseBtn">Batal</button>
+        <button class="btn danger" type="button" id="confirmCloseBtn">Ya, Jual Sekarang</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
   if (location.search) history.replaceState(null, "", location.pathname);
 (function(){
@@ -520,6 +542,8 @@
   let lastState = null;
   let streamConnected = true;
   let toastTimer = null;
+  const closingPosIds = new Set();
+  let pendingClose = null;
 
   const ID_MONTHS = ["Jan","Feb","Mar","Apr","Mei","Jun","Jul","Agu","Sep","Okt","Nov","Des"];
   function pad2(n){ return n < 10 ? "0" + n : String(n); }
@@ -705,7 +729,8 @@
       const scoreVal = Number(p.score||0);
       const stopVal = Number(p.stop_pct||0);
       const gainVal = Number(p.gain_pct||0);
-      const closeBtn = p.id ? `<button class="btn sm danger" data-close-id="${esc(p.id)}" data-close-live="${p.execution==="live"?"1":"0"}" data-close-sym="${esc(p.symbol)}">Close</button>` : "";
+      const isClosing = p.id && closingPosIds.has(p.id);
+      const closeBtn = p.id ? `<button class="btn sm danger" type="button" data-close-id="${esc(p.id)}" data-close-live="${p.execution==="live"?"1":"0"}" data-close-sym="${esc(p.symbol)}"${isClosing?" disabled":""}>${isClosing?"⏳ Menjual…":"Close"}</button>` : "";
       return `<div class="pos-row">
         <div><b>$${esc(p.symbol)}</b> <span class="muted">[${exTag}] score ${esc(scoreVal)} · stop ${esc(stopVal)}%${txHtml}</span></div>
         <div class="pos-right">
@@ -714,16 +739,6 @@
         </div>
       </div>`;
     }).join("");
-
-    document.querySelectorAll("[data-close-id]").forEach(btn=>{
-      btn.onclick = ()=>{
-        const id = btn.dataset.closeId;
-        const sym = btn.dataset.closeSym || id;
-        const isLive = btn.dataset.closeLive === "1";
-        if (isLive && !window.confirm(`Jual 100% posisi LIVE ${sym} di Solana sekarang?`)) return;
-        post("/api/control", {action:"close_position", position_id:id});
-      };
-    });
 
     const logs = (st.logs || []).slice(0, 30);
     $("#logs").innerHTML = logs.length ? logs.map(l=>{
@@ -933,10 +948,79 @@
       }
       const st = await r.json();
       render(st);
+      return true;
     } catch (_) {
       showToast("Gagal terhubung ke server dashboard.", "err");
+      return false;
     }
   }
+
+  const closeModal = $("#closeModal");
+  function hideCloseModal(){
+    closeModal.classList.remove("open");
+    pendingClose = null;
+  }
+  async function executeClosePosition(id, sym, isLive){
+    if (!id || closingPosIds.has(id)) return;
+    closingPosIds.add(id);
+    if (lastState) render(lastState);
+    showToast(isLive ? `⏳ Menjual 100% posisi LIVE $${sym} via Jupiter…` : `Menutup posisi $${sym}…`, "ok");
+    try {
+      const r = await fetch("/api/control", {
+        method:"POST",
+        headers:{"content-type":"application/json","x-desk-csrf":"1"},
+        body:JSON.stringify({action:"close_position", position_id:id})
+      });
+      if (r.status === 401) { location.reload(); return; }
+      if (!r.ok) {
+        let errMsg = "";
+        try { const j = await r.json(); errMsg = j.error || ""; } catch (_) {}
+        if (!errMsg) errMsg = `Gagal menutup ${sym} (HTTP ${r.status})`;
+        showToast(errMsg, "err");
+        return;
+      }
+      const st = await r.json();
+      closingPosIds.delete(id);
+      render(st);
+      showToast(isLive ? `✓ Posisi LIVE $${sym} berhasil dijual & ditutup.` : `✓ Posisi $${sym} ditutup.`, "ok");
+    } catch (_) {
+      showToast(`Gagal menghubungi server lokal saat menutup $${sym}.`, "err");
+    } finally {
+      if (closingPosIds.has(id)) {
+        closingPosIds.delete(id);
+        if (lastState) render(lastState);
+      }
+    }
+  }
+
+  $("#posList").addEventListener("click", (e)=>{
+    const btn = e.target && e.target.closest ? e.target.closest("[data-close-id]") : null;
+    if (!btn || btn.disabled) return;
+    const id = btn.dataset.closeId;
+    const sym = btn.dataset.closeSym || id;
+    const isLive = btn.dataset.closeLive === "1";
+    if (!id || closingPosIds.has(id)) return;
+    if (isLive) {
+      pendingClose = {id, sym, isLive:true};
+      $("#closeModalTitle").textContent = `Jual Posisi LIVE $${sym}?`;
+      $("#closeModalSub").textContent = "Eksekusi swap 100% token → SOL di Solana (Jupiter)";
+      $("#closeModalText").textContent = `Apakah Anda yakin ingin menjual 100% posisi LIVE $${sym} sekarang? Transaksi akan disimulasikan & dikirim ke mainnet Solana.`;
+      $("#closeModalMsg").textContent = "";
+      closeModal.classList.add("open");
+      return;
+    }
+    executeClosePosition(id, sym, false);
+  });
+  $("#closeModalX").onclick = hideCloseModal;
+  $("#cancelCloseBtn").onclick = hideCloseModal;
+  closeModal.onclick = (e)=>{ if (e.target === closeModal) hideCloseModal(); };
+  $("#confirmCloseBtn").onclick = ()=>{
+    if (!pendingClose) { hideCloseModal(); return; }
+    const target = pendingClose;
+    hideCloseModal();
+    executeClosePosition(target.id, target.sym, target.isLive);
+  };
+  document.addEventListener("keydown", (e)=>{ if (e.key === "Escape" && closeModal.classList.contains("open")) hideCloseModal(); });
 
   $("#passBtn").onclick = ()=>post("/api/pass");
   $("#stopBtn").onclick = ()=>post("/api/control", {action: $("#stopBtn").textContent.includes("Resume") ? "resume" : "stop"});

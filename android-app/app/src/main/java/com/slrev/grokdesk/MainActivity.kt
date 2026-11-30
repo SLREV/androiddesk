@@ -23,6 +23,8 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.webkit.JavascriptInterface
+import android.webkit.JsResult
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -117,6 +119,55 @@ class MainActivity : AppCompatActivity() {
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             addJavascriptInterface(DashboardBridge(), "AndroidDesk")
+            webChromeClient = object : WebChromeClient() {
+                override fun onJsConfirm(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    result: JsResult?
+                ): Boolean {
+                    if (result == null) return false
+                    var handled = false
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Konfirmasi")
+                        .setMessage(message ?: "")
+                        .setPositiveButton("Ya") { _, _ ->
+                            handled = true
+                            result.confirm()
+                        }
+                        .setNegativeButton("Batal") { _, _ ->
+                            handled = true
+                            result.cancel()
+                        }
+                        .setOnDismissListener {
+                            if (!handled) result.cancel()
+                        }
+                        .show()
+                    return true
+                }
+
+                override fun onJsAlert(
+                    view: WebView?,
+                    url: String?,
+                    message: String?,
+                    result: JsResult?
+                ): Boolean {
+                    if (result == null) return false
+                    var handled = false
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Informasi")
+                        .setMessage(message ?: "")
+                        .setPositiveButton("OK") { _, _ ->
+                            handled = true
+                            result.confirm()
+                        }
+                        .setOnDismissListener {
+                            if (!handled) result.confirm()
+                        }
+                        .show()
+                    return true
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return true
