@@ -38,7 +38,14 @@ data class EnvConfig(
     val maxTop10Pct: String = "25",
     val minLpLockedPct: String = "90",
     val maxChange1hPct: String = "80",
-    val allowSafeToken2022: Boolean = false
+    val allowSafeToken2022: Boolean = false,
+    val xaiModel: String = "grok-4-1-fast",
+    val xaiXSearch: Boolean = true,
+    val xaiWebSearch: Boolean = false,
+    val xaiAllowedHandles: String = "",
+    val trenchesEnabled: Boolean = false,
+    val trenchesMaxAgeMin: String = "360",
+    val maxOpenPositions: String = "3"
 )
 
 data class EnvFormInput(
@@ -70,7 +77,15 @@ data class EnvFormInput(
     val maxTop10Pct: String = "25",
     val minLpLockedPct: String = "90",
     val maxChange1hPct: String = "80",
-    val allowSafeToken2022: Boolean = false
+    val allowSafeToken2022: Boolean = false,
+    val xaiModel: String = "grok-4-1-fast",
+    val xaiXSearch: Boolean = true,
+    val xaiWebSearch: Boolean = false,
+    val xaiAllowedHandles: String = "",
+    val xaiApiKey: SecretChange = SecretChange(),
+    val trenchesEnabled: Boolean = false,
+    val trenchesMaxAgeMin: String = "360",
+    val maxOpenPositions: String = "3"
 )
 
 object EnvSettings {
@@ -78,6 +93,8 @@ object EnvSettings {
     const val LIVE_CONFIRM_PHRASE = "I_UNDERSTAND_REAL_MONEY"
     const val VERCEL_BASE_URL = "https://ai-gateway.vercel.sh/v1"
     const val DEFAULT_VERCEL_MODEL = "openai/gpt-4o-mini"
+    const val XAI_BASE_URL = "https://api.x.ai/v1"
+    const val DEFAULT_XAI_MODEL = "grok-4-1-fast"
     const val DEFAULT_RUGCHECK_URL = "https://api.rugcheck.xyz"
     private const val B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
@@ -86,6 +103,7 @@ DESK_MODE=demo
 DESK_EXECUTION_MODE=paper
 DESK_INTERVAL_SEC=30
 DESK_GROK_COOLDOWN_SEC=300
+DESK_MAX_OPEN_POSITIONS=3
 DESK_MAX_LIVE_TRADE_USD=2
 DESK_MIN_SOL_FOR_GAS=0.02
 DESK_TX_CONFIRM_TIMEOUT_SEC=45
@@ -199,7 +217,11 @@ DESK_LLM_API_KEY=
             else -> "paper"
         }
         val providerRaw = map["DESK_LLM_PROVIDER"]?.trim()?.lowercase() ?: "openai-compatible"
-        val llmProvider = if (providerRaw == "vercel") "vercel" else "openai-compatible"
+        val llmProvider = when (providerRaw) {
+            "vercel" -> "vercel"
+            "xai" -> "xai"
+            else -> "openai-compatible"
+        }
         val gateRaw = map["DESK_LLM_GATE"]?.trim()?.lowercase() ?: "advisory"
         val llmGate = if (gateRaw == "veto") "veto" else "advisory"
         val defaultModel = if (llmProvider == "vercel") DEFAULT_VERCEL_MODEL else (map["DESK_GROK_MODEL"]?.ifBlank { null } ?: "grok-4.7")
@@ -214,7 +236,7 @@ DESK_LLM_API_KEY=
             llmEnabled = map["DESK_LLM_ENABLED"]?.trim().equals("true", ignoreCase = true),
             llmProvider = llmProvider,
             llmGate = llmGate,
-            llmBaseUrl = map["DESK_LLM_BASE_URL"]?.ifBlank { null } ?: "https://api.x.ai/v1",
+            llmBaseUrl = map["DESK_LLM_BASE_URL"]?.ifBlank { null } ?: XAI_BASE_URL,
             llmModel = map["DESK_LLM_MODEL"]?.ifBlank { null } ?: defaultModel,
             llmCooldownSec = map["DESK_GROK_COOLDOWN_SEC"]?.ifBlank { null } ?: "300",
             hasLlmApiKey = !map["DESK_LLM_API_KEY"].isNullOrBlank(),
@@ -235,8 +257,31 @@ DESK_LLM_API_KEY=
             maxTop10Pct = map["DESK_MAX_TOP10_PCT"]?.ifBlank { null } ?: "25",
             minLpLockedPct = map["DESK_MIN_LP_LOCKED_PCT"]?.ifBlank { null } ?: "90",
             maxChange1hPct = map["DESK_MAX_CHANGE_1H_PCT"]?.ifBlank { null } ?: "80",
-            allowSafeToken2022 = map["DESK_ALLOW_SAFE_TOKEN2022"]?.trim().equals("true", ignoreCase = true)
+            allowSafeToken2022 = map["DESK_ALLOW_SAFE_TOKEN2022"]?.trim().equals("true", ignoreCase = true),
+            xaiModel = map["DESK_XAI_MODEL"]?.ifBlank { null } ?: DEFAULT_XAI_MODEL,
+            xaiXSearch = !map["DESK_XAI_X_SEARCH"]?.trim().equals("false", ignoreCase = true),
+            xaiWebSearch = map["DESK_XAI_WEB_SEARCH"]?.trim().equals("true", ignoreCase = true),
+            xaiAllowedHandles = map["DESK_XAI_ALLOWED_HANDLES"]?.trim() ?: "",
+            trenchesEnabled = map["DESK_TRENCHES_ENABLED"]?.trim().equals("true", ignoreCase = true),
+            trenchesMaxAgeMin = map["DESK_TRENCHES_MAX_AGE_MIN"]?.ifBlank { null } ?: "360",
+            maxOpenPositions = map["DESK_MAX_OPEN_POSITIONS"]?.ifBlank { null } ?: "3"
         )
+    }
+
+    fun normalizeXHandles(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        val seen = linkedSetOf<String>()
+        val out = mutableListOf<String>()
+        for (part in raw.split(',', ';', ' ', '\t', '\n', '\r')) {
+            val h = part.trim().removePrefix("@")
+            if (h.isEmpty() || h.length > 15) continue
+            if (!h.all { (it in 'a'..'z') || (it in 'A'..'Z') || (it in '0'..'9') || it == '_' }) continue
+            if (seen.add(h.lowercase())) {
+                out.add(h)
+                if (out.size >= 10) break
+            }
+        }
+        return out
     }
 
     fun isValidHttpsUrl(raw: String): Boolean {
@@ -299,7 +344,7 @@ DESK_LLM_API_KEY=
         }
 
         val provider = input.llmProvider.trim().lowercase()
-        if (provider != "openai-compatible" && provider != "vercel") {
+        if (provider != "openai-compatible" && provider != "xai" && provider != "vercel") {
             return "Provider AI tidak dikenali."
         }
 
@@ -315,8 +360,15 @@ DESK_LLM_API_KEY=
             }
         }
 
-        if (hasControlChars(input.llmModel.trim())) {
+        if (hasControlChars(input.llmModel.trim()) || hasControlChars(input.xaiModel.trim())) {
             return "Nama model AI tidak valid."
+        }
+
+        val rawHandles = input.xaiAllowedHandles.trim()
+        if (rawHandles.isNotEmpty()) {
+            if (hasControlChars(rawHandles) || normalizeXHandles(rawHandles).isEmpty()) {
+                return "DESK_XAI_ALLOWED_HANDLES berisi handle X tidak valid (gunakan huruf/angka/underscore, maks 10 akun)."
+            }
         }
 
         val rpcUrl = input.solanaRpcUrl.trim()
@@ -384,12 +436,28 @@ DESK_LLM_API_KEY=
             return "Maks Pump 1 Jam (%) harus antara 20 dan 300."
         }
 
+        val trenchesAge = input.trenchesMaxAgeMin.trim().toDoubleOrNull()
+        if (trenchesAge == null || !trenchesAge.isFinite() || trenchesAge < 0.0 || trenchesAge > 1440.0) {
+            return "Maks Umur Pool Trenches harus antara 0 dan 1440 menit."
+        }
+
+        val maxOpenPos = input.maxOpenPositions.trim().toIntOrNull()
+        if (maxOpenPos == null || maxOpenPos !in 1..20) {
+            return "Maks Posisi Terbuka harus angka bulat antara 1 dan 20."
+        }
+
         val normalizedPriv = if (input.solanaPrivateKey.action == SecretAction.REPLACE) {
             normalizePrivateKey(input.solanaPrivateKey.value)
         } else {
             input.solanaPrivateKey.value
         }
-        val secretValues = listOf(input.llmApiKey.value, input.aiGatewayKey.value, normalizedPriv, input.jupiterApiKey.value)
+        val secretValues = listOf(
+            input.llmApiKey.value,
+            input.aiGatewayKey.value,
+            input.xaiApiKey.value,
+            normalizedPriv,
+            input.jupiterApiKey.value
+        )
         if (secretValues.any { hasControlChars(it) }) {
             return "Nilai rahasia tidak boleh mengandung baris baru atau karakter kontrol."
         }
@@ -401,7 +469,11 @@ DESK_LLM_API_KEY=
         val updates = linkedMapOf<String, String>()
         val removals = linkedSetOf<String>()
 
-        val provider = if (input.llmProvider.trim().lowercase() == "vercel") "vercel" else "openai-compatible"
+        val provider = when (input.llmProvider.trim().lowercase()) {
+            "vercel" -> "vercel"
+            "xai" -> "xai"
+            else -> "openai-compatible"
+        }
         val execMode = when (input.executionMode.trim().lowercase()) {
             "live" -> "live"
             "dryrun" -> "dryrun"
@@ -422,15 +494,31 @@ DESK_LLM_API_KEY=
         if (provider == "openai-compatible" && input.llmBaseUrl.trim().isNotEmpty()) {
             updates["DESK_LLM_BASE_URL"] = input.llmBaseUrl.trim()
         }
-        val model = input.llmModel.trim()
-        if (model.isNotEmpty()) {
-            updates["DESK_LLM_MODEL"] = model
+        if (provider != "xai") {
+            val model = input.llmModel.trim()
+            if (model.isNotEmpty()) {
+                updates["DESK_LLM_MODEL"] = model
+            }
+        }
+        val xaiModel = input.xaiModel.trim()
+        if (xaiModel.isNotEmpty()) {
+            updates["DESK_XAI_MODEL"] = xaiModel
+        }
+        updates["DESK_XAI_X_SEARCH"] = if (input.xaiXSearch) "true" else "false"
+        updates["DESK_XAI_WEB_SEARCH"] = if (input.xaiWebSearch) "true" else "false"
+        val normalizedHandles = normalizeXHandles(input.xaiAllowedHandles)
+        if (normalizedHandles.isNotEmpty()) {
+            updates["DESK_XAI_ALLOWED_HANDLES"] = normalizedHandles.joinToString(",")
+        } else {
+            removals.add("DESK_XAI_ALLOWED_HANDLES")
         }
 
         applySecret("DESK_LLM_API_KEY", input.llmApiKey, updates, removals)
         applySecret("AI_GATEWAY_API_KEY", input.aiGatewayKey, updates, removals)
-        if (input.clearXaiApiKey) {
+        if (input.clearXaiApiKey || input.xaiApiKey.action == SecretAction.CLEAR) {
             removals.add("XAI_API_KEY")
+        } else {
+            applySecret("XAI_API_KEY", input.xaiApiKey, updates, removals)
         }
 
         val rpcUrl = input.solanaRpcUrl.trim()
@@ -463,6 +551,9 @@ DESK_LLM_API_KEY=
         updates["DESK_MIN_LP_LOCKED_PCT"] = input.minLpLockedPct.trim()
         updates["DESK_MAX_CHANGE_1H_PCT"] = input.maxChange1hPct.trim()
         updates["DESK_ALLOW_SAFE_TOKEN2022"] = if (input.allowSafeToken2022) "true" else "false"
+        updates["DESK_TRENCHES_ENABLED"] = if (input.trenchesEnabled) "true" else "false"
+        updates["DESK_TRENCHES_MAX_AGE_MIN"] = input.trenchesMaxAgeMin.trim()
+        updates["DESK_MAX_OPEN_POSITIONS"] = input.maxOpenPositions.trim()
 
         return updateRawText(existingText, updates, removals)
     }

@@ -12,11 +12,137 @@ import (
 	"time"
 )
 
+const (
+	maxXAISearchHandles = 10
+	maxXAIRespBytes     = 256 * 1024
+)
+
+func isValidXHandle(h string) bool {
+	if len(h) == 0 || len(h) > 15 {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// parseXAIAllowedHandles normalizes comma/space-separated X handles (strips @, validates, caps at 10).
+func parseXAIAllowedHandles(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+	seen := make(map[string]bool, len(fields))
+	var out []string
+	for _, f := range fields {
+		h := strings.TrimPrefix(strings.TrimSpace(f), "@")
+		if !isValidXHandle(h) {
+			continue
+		}
+		key := strings.ToLower(h)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, h)
+		if len(out) >= maxXAISearchHandles {
+			break
+		}
+	}
+	return out
+}
+
+func buildXAITools(cfg *Config, now time.Time) []map[string]any {
+	if cfg == nil {
+		return nil
+	}
+	var tools []map[string]any
+	if cfg.XAIXSearch {
+		utcNow := now.UTC()
+		xTool := map[string]any{
+			"type":      "x_search",
+			"from_date": utcNow.AddDate(0, 0, -2).Format("2006-01-02"),
+			"to_date":   utcNow.Format("2006-01-02"),
+		}
+		if handles := parseXAIAllowedHandles(cfg.XAIAllowedHandles); len(handles) > 0 {
+			xTool["allowed_x_handles"] = handles
+		}
+		tools = append(tools, xTool)
+	}
+	if cfg.XAIWebSearch {
+		tools = append(tools, map[string]any{"type": "web_search"})
+	}
+	return tools
+}
+
+// extractXAIResponseText parses 2026 xAI Responses API (/v1/responses) output safely.
+func extractXAIResponseText(raw []byte) string {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return ""
+	}
+	if s := parseJSONString(top["output_text"]); s != "" {
+		return s
+	}
+	var items []map[string]json.RawMessage
+	if len(top["output"]) > 0 && json.Unmarshal(top["output"], &items) == nil {
+		var msgParts []string
+		var fallbackParts []string
+		for _, item := range items {
+			itemType := strings.ToLower(parseJSONString(item["type"]))
+			var parts []string
+			if len(item["content"]) > 0 {
+				if direct := parseJSONString(item["content"]); direct != "" {
+					parts = append(parts, direct)
+				} else {
+					var contentArr []map[string]json.RawMessage
+					if json.Unmarshal(item["content"], &contentArr) == nil {
+						for _, part := range contentArr {
+							if txt := parseJSONString(part["text"]); txt != "" {
+								parts = append(parts, txt)
+							}
+						}
+					}
+				}
+			}
+			if len(parts) == 0 {
+				if txt := parseJSONString(item["text"]); txt != "" {
+					parts = append(parts, txt)
+				}
+			}
+			if len(parts) > 0 {
+				if itemType == "message" || itemType == "" {
+					msgParts = append(msgParts, parts...)
+				} else {
+					fallbackParts = append(fallbackParts, parts...)
+				}
+			}
+		}
+		if len(msgParts) > 0 {
+			return strings.TrimSpace(strings.Join(msgParts, "\n"))
+		}
+		if len(fallbackParts) > 0 {
+			return strings.TrimSpace(strings.Join(fallbackParts, "\n"))
+		}
+	}
+	return ""
+}
+
 func (c *Crew) chatCompletionContext(ctx context.Context, systemPrompt, userPrompt string, maxTokens int) (string, error) {
-	return c.chatCompletionWithOptions(ctx, systemPrompt, userPrompt, maxTokens, 300, 20*time.Second)
+	return c.completeLLMWithOptions(ctx, systemPrompt, userPrompt, maxTokens, 300, 20*time.Second, true)
 }
 
 func (c *Crew) chatCompletionWithOptions(ctx context.Context, systemPrompt, userPrompt string, maxTokens, maxRunes int, timeout time.Duration) (string, error) {
+	return c.completeLLMWithOptions(ctx, systemPrompt, userPrompt, maxTokens, maxRunes, timeout, true)
+}
+
+func (c *Crew) completeLLMWithOptions(ctx context.Context, systemPrompt, userPrompt string, maxTokens, maxRunes int, timeout time.Duration, allowSearchTools bool) (string, error) {
 	c.mu.RLock()
 	cfg := c.cfg
 	httpClient := c.httpClient
@@ -25,6 +151,115 @@ func (c *Crew) chatCompletionWithOptions(ctx context.Context, systemPrompt, user
 	if cfg == nil {
 		return "", errors.New("invalid LLM configuration")
 	}
+	if cfg.LLMProvider == "xai" {
+		return c.xaiResponsesWithOptions(ctx, cfg, httpClient, systemPrompt, userPrompt, maxTokens, maxRunes, timeout, allowSearchTools)
+	}
+	return c.openAIChatWithOptions(ctx, cfg, httpClient, systemPrompt, userPrompt, maxTokens, maxRunes, timeout)
+}
+
+func (c *Crew) xaiResponsesWithOptions(ctx context.Context, cfg *Config, httpClient *http.Client, systemPrompt, userPrompt string, maxTokens, maxRunes int, timeout time.Duration, allowSearchTools bool) (string, error) {
+	apiKey := cleanAPIKey(cfg.LLMAPIKey)
+	u, err := ValidateHTTPSURL(strings.TrimRight(cfg.LLMBaseURL, "/"))
+	if err != nil || apiKey == "" || cfg.LLMModel == "" {
+		return "", errors.New("invalid LLM configuration: isi XAI_API_KEY dan model xAI (mis. grok-4-1-fast) di Pengaturan")
+	}
+	if strings.HasPrefix(apiKey, "vck_") {
+		return "", errors.New("konfigurasi tidak cocok: API key Vercel (vck_...) dipakai di mode xAI — isi XAI_API_KEY dari console.x.ai atau ganti Provider ke Vercel")
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/responses"
+
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	if maxRunes <= 0 {
+		maxRunes = 300
+	}
+
+	payload := map[string]any{
+		"model": cfg.LLMModel,
+		"store": false,
+		"input": []map[string]string{
+			{"role": "system", "content": systemPrompt},
+			{"role": "user", "content": userPrompt},
+		},
+	}
+	if maxTokens > 0 {
+		payload["max_output_tokens"] = maxTokens
+	}
+	if allowSearchTools {
+		if tools := buildXAITools(cfg, time.Now()); len(tools) > 0 {
+			payload["tools"] = tools
+			if timeout < 35*time.Second {
+				timeout = 35 * time.Second
+			}
+		}
+	}
+
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var client http.Client
+	if httpClient != nil {
+		client = *httpClient
+	} else {
+		client = *newMobileHTTPClient(timeout)
+	}
+	client.Timeout = timeout
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	var resp *http.Response
+	for attempt := 0; attempt < 2; attempt++ {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(data))
+		if reqErr != nil {
+			return "", reqErr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		setStandardJSONHeaders(req)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+
+		resp, err = client.Do(req)
+		if err == nil {
+			break
+		}
+		if attempt == 0 && isTransientNetworkError(ctx, err) {
+			client.CloseIdleConnections()
+			select {
+			case <-ctx.Done():
+				return "", errors.New(sanitizeNetworkError(ctx.Err()))
+			case <-time.After(250 * time.Millisecond):
+			}
+			continue
+		}
+		return "", errors.New(sanitizeNetworkError(err))
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		return "", errors.New(formatLLMHTTPError(resp.StatusCode, "xai", errBody))
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxXAIRespBytes))
+	if err != nil {
+		return "", errors.New("invalid xAI provider response")
+	}
+	rawText := extractXAIResponseText(body)
+	text := strings.Join(strings.Fields(rawText), " ")
+	if text == "" {
+		return "", errors.New("empty xAI provider response")
+	}
+	runes := []rune(text)
+	if len(runes) > maxRunes {
+		text = string(runes[:maxRunes])
+	}
+	return text, nil
+}
+
+func (c *Crew) openAIChatWithOptions(ctx context.Context, cfg *Config, httpClient *http.Client, systemPrompt, userPrompt string, maxTokens, maxRunes int, timeout time.Duration) (string, error) {
 	apiKey := cleanAPIKey(cfg.LLMAPIKey)
 	u, err := ValidateHTTPSURL(strings.TrimRight(cfg.LLMBaseURL, "/"))
 	if err != nil || apiKey == "" || cfg.LLMModel == "" {
@@ -191,17 +426,28 @@ func formatLLMHTTPError(status int, provider string, body []byte) string {
 	lowerDetail := strings.ToLower(detail + " " + errType)
 	switch status {
 	case http.StatusUnauthorized:
+		if provider == "xai" {
+			return base + " — periksa XAI_API_KEY dari console.x.ai di Pengaturan"
+		}
 		return base + " — periksa API key di Pengaturan"
 	case http.StatusForbidden:
+		if provider == "xai" {
+			return base + " — periksa kredit/billing akun di console.x.ai dan izin API key xAI"
+		}
 		if strings.Contains(lowerDetail, "credit card") || strings.Contains(lowerDetail, "customer_verification_required") || strings.Contains(lowerDetail, "billing") || strings.Contains(lowerDetail, "credits") {
-			return base + " — Vercel AI Gateway butuh kartu kredit/billing aktif (atau pakai OpenAI-Compatible: OpenRouter/Groq/xAI/OpenAI)"
+			return base + " — Vercel AI Gateway butuh kartu kredit/billing aktif (atau pakai OpenAI-Compatible / xAI Console)"
 		}
 		if provider == "vercel" {
-			return base + " — pastikan memakai AI Gateway Key (vck_...) dengan billing/kredit aktif & team sesuai, atau ganti provider ke OpenAI-Compatible (OpenRouter/Groq/xAI/OpenAI)"
+			return base + " — pastikan memakai AI Gateway Key (vck_...) dengan billing/kredit aktif & team sesuai, atau ganti provider ke OpenAI-Compatible / xAI Console"
 		}
 		return base + " — cek izin API key, saldo/billing provider, atau ganti Base URL/model"
 	case http.StatusNotFound:
+		if provider == "xai" {
+			return base + " — periksa nama model xAI (mis. grok-4-1-fast atau grok-4-1-fast-reasoning)"
+		}
 		return base + " — periksa nama model atau Base URL di Pengaturan"
+	case http.StatusGone:
+		return base + " — endpoint/parameter lama xAI sudah tidak aktif (gunakan mode xAI Console 2026)"
 	case http.StatusTooManyRequests:
 		return base + " — rate limit / kuota API habis"
 	default:
@@ -209,7 +455,7 @@ func formatLLMHTTPError(status int, provider string, body []byte) string {
 	}
 }
 
-// llmAdvice uses the OpenAI-compatible chat completions API for concise advisory risk commentary.
+// llmAdvice uses the configured LLM API for concise advisory risk commentary.
 func (c *Crew) llmAdvice(t TokenCandidate) (string, error) {
 	return c.llmAdviceWithContext(context.Background(), t)
 }
@@ -220,23 +466,42 @@ func (c *Crew) llmAdviceWithContext(ctx context.Context, t TokenCandidate) (stri
 	return c.chatCompletionContext(ctx, system, user, 100)
 }
 
-// llmAssessCandidateContext asks the configured LLM API for a structured JSON risk assessment
-// using only verified numeric and on-chain safety metrics (never private keys or raw token descriptions).
+// llmAssessCandidateContext asks the configured LLM API for a structured JSON risk assessment.
+// In xAI Console 2026 mode with X Search enabled, Grok also checks live X (Twitter) sentiment
+// for the token symbol and public Solana mint CA to flag rug/scam warnings vs organic traction.
 func (c *Crew) llmAssessCandidateContext(ctx context.Context, t TokenCandidate) (LLMAssessment, error) {
 	c.mu.RLock()
 	directive := strings.TrimSpace(c.state.AIStrategyPrompt)
+	useXSearch := c.cfg != nil && c.cfg.LLMProvider == "xai" && c.cfg.XAIXSearch
 	c.mu.RUnlock()
 
-	system := `You are a conservative Solana meme-token risk analyst. Assess momentum, buy/sell pressure, liquidity-to-mcap ratio, and on-chain safety using ONLY the supplied verified numeric metrics. Never override deterministic hard rules. Reply with compact JSON only: {"verdict":"BUY|CAUTION|AVOID","confidence":0-100,"score_delta":-15..5,"summary":"one short sentence"}.`
-	if directive != "" {
-		system += " User strategy preference (strictly within safety bounds): " + truncate(directive, 260)
+	var system string
+	var user string
+	timeout := 22 * time.Second
+	if useXSearch {
+		timeout = 38 * time.Second
+		system = `You are a conservative Solana meme-token risk analyst with live X (Twitter) search access. Use x_search to check recent X posts about this token ($SYMBOL and public Solana mint CA) for rug/scam/dev-dump/bot-farm warnings versus organic community traction, and combine with the verified numeric/on-chain metrics. Never override deterministic hard rules. Reply with compact JSON only: {"verdict":"BUY|CAUTION|AVOID","confidence":0-100,"score_delta":-15..5,"summary":"one short sentence citing X sentiment & key risk"}.`
+		if directive != "" {
+			system += " User strategy preference (strictly within safety bounds): " + truncate(directive, 260)
+		}
+		user = fmt.Sprintf(
+			"Symbol=$%s; Mint=%s; DeterministicScore=%d; LiquidityUSD=%.2f; MarketCapUSD=%.2f; Volume5mUSD=%.2f; Volume1hUSD=%.2f; Change5mPct=%.2f; Change1hPct=%.2f; Buys5m=%d; Sells5m=%d; Buys1h=%d; Sells1h=%d; PairAgeMin=%.0f; Top10Pct=%.2f; DevPct=%.2f; BundledPct=%.2f; MintRevoked=%t; FreezeRevoked=%t; LPSafe=%t.",
+			t.Symbol, t.Mint, t.Score, t.LiquidityUSD, t.MarketCapUSD, t.VolumeM5USD, t.VolumeH1USD, t.ChangeM5Pct, t.ChangeH1Pct,
+			t.BuysM5, t.SellsM5, t.BuysH1, t.SellsH1, t.PairAgeMin, t.Top10Pct, t.DevPct, t.BundledPct, t.MintRevoked, t.FreezeRevoked, t.LPSafe,
+		)
+	} else {
+		system = `You are a conservative Solana meme-token risk analyst. Assess momentum, buy/sell pressure, liquidity-to-mcap ratio, and on-chain safety using ONLY the supplied verified numeric metrics. Never override deterministic hard rules. Reply with compact JSON only: {"verdict":"BUY|CAUTION|AVOID","confidence":0-100,"score_delta":-15..5,"summary":"one short sentence"}.`
+		if directive != "" {
+			system += " User strategy preference (strictly within safety bounds): " + truncate(directive, 260)
+		}
+		user = fmt.Sprintf(
+			"Symbol=%s; DeterministicScore=%d; LiquidityUSD=%.2f; MarketCapUSD=%.2f; Volume5mUSD=%.2f; Volume1hUSD=%.2f; Change5mPct=%.2f; Change1hPct=%.2f; Buys5m=%d; Sells5m=%d; Buys1h=%d; Sells1h=%d; PairAgeMin=%.0f; Top10Pct=%.2f; DevPct=%.2f; BundledPct=%.2f; MintRevoked=%t; FreezeRevoked=%t; LPSafe=%t.",
+			t.Symbol, t.Score, t.LiquidityUSD, t.MarketCapUSD, t.VolumeM5USD, t.VolumeH1USD, t.ChangeM5Pct, t.ChangeH1Pct,
+			t.BuysM5, t.SellsM5, t.BuysH1, t.SellsH1, t.PairAgeMin, t.Top10Pct, t.DevPct, t.BundledPct, t.MintRevoked, t.FreezeRevoked, t.LPSafe,
+		)
 	}
-	user := fmt.Sprintf(
-		"Symbol=%s; DeterministicScore=%d; LiquidityUSD=%.2f; MarketCapUSD=%.2f; Volume5mUSD=%.2f; Volume1hUSD=%.2f; Change5mPct=%.2f; Change1hPct=%.2f; Buys5m=%d; Sells5m=%d; Buys1h=%d; Sells1h=%d; PairAgeMin=%.0f; Top10Pct=%.2f; DevPct=%.2f; BundledPct=%.2f; MintRevoked=%t; FreezeRevoked=%t; LPSafe=%t.",
-		t.Symbol, t.Score, t.LiquidityUSD, t.MarketCapUSD, t.VolumeM5USD, t.VolumeH1USD, t.ChangeM5Pct, t.ChangeH1Pct,
-		t.BuysM5, t.SellsM5, t.BuysH1, t.SellsH1, t.PairAgeMin, t.Top10Pct, t.DevPct, t.BundledPct, t.MintRevoked, t.FreezeRevoked, t.LPSafe,
-	)
-	raw, err := c.chatCompletionWithOptions(ctx, system, user, 220, 450, 22*time.Second)
+
+	raw, err := c.completeLLMWithOptions(ctx, system, user, 260, 480, timeout, useXSearch)
 	if err != nil {
 		return LLMAssessment{}, err
 	}
@@ -289,12 +554,13 @@ func parseLLMAssessment(raw string) LLMAssessment {
 }
 
 // TestLLMConnectionContext performs a minimal live connectivity check against the configured LLM API.
+// In xAI mode, search tools are disabled for the ping so testing connectivity incurs zero search fees.
 func (c *Crew) TestLLMConnectionContext(ctx context.Context) (reply, provider, model string, latencyMs int64, err error) {
 	cfg := c.ConfigSnapshot()
 	provider = cfg.LLMProvider
 	model = cfg.LLMModel
 	start := time.Now()
-	reply, err = c.chatCompletionWithOptions(ctx, "Reply with OK and nothing else.", "ping", 120, 120, 22*time.Second)
+	reply, err = c.completeLLMWithOptions(ctx, "Reply with OK and nothing else.", "ping", 120, 120, 22*time.Second, false)
 	latencyMs = time.Since(start).Milliseconds()
 	return reply, provider, model, latencyMs, err
 }

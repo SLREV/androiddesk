@@ -16,9 +16,11 @@ import (
 const (
 	LiveConfirmPhrase    = "I_UNDERSTAND_REAL_MONEY"
 	EquityStartUSD       = 150.0
-	MaxSizePct           = 0.08
-	MaxOpenPositions     = 3
-	StopPct              = -6.0
+	MaxSizePct              = 0.08
+	MaxOpenPositions        = 3
+	MinAllowedOpenPositions = 1
+	MaxAllowedOpenPositions = 20
+	StopPct                 = -6.0
 	TakeHalfAtPct        = 100.0
 	MaxHoldHours         = 4.0
 	DayStopPct           = -15.0
@@ -44,6 +46,9 @@ const (
 	DefaultMaxChange1hPct    = 80.0
 	MinAllowedChange1hPct    = 20.0
 	MaxAllowedChange1hPct    = 300.0
+	DefaultTrenchesMaxAgeMin = 360.0
+	MinAllowedTrenchesAgeMin = 0.0
+	MaxAllowedTrenchesAgeMin = 1440.0
 	MinLiveSolForGas         = 0.005
 	MaxLiveTradeCapUSD       = 10000.0
 	MaxEnvFileBytes          = 65536
@@ -52,6 +57,7 @@ const (
 	DexScreenerProfilesURL   = "https://api.dexscreener.com/token-profiles/latest/v1"
 	DexScreenerPairsURL      = "https://api.dexscreener.com/latest/dex/tokens/"
 	GeckoTerminalTrendingURL = "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools"
+	GeckoTerminalNewPoolsURL = "https://api.geckoterminal.com/api/v2/networks/solana/new_pools"
 	JupiterQuoteURL          = "https://lite-api.jup.ag/swap/v1/quote"
 	JupiterSwapURL           = "https://lite-api.jup.ag/swap/v1/swap"
 	JupiterAPIQuoteURL       = "https://api.jup.ag/swap/v1/quote"
@@ -59,7 +65,9 @@ const (
 	SolMint                  = "So11111111111111111111111111111111111111112"
 	UsdcMint                 = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 	UsdtMint                 = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
-	VercelGatewayBaseURL = "https://ai-gateway.vercel.sh/v1"
+	VercelGatewayBaseURL     = "https://ai-gateway.vercel.sh/v1"
+	XAIBaseURL               = "https://api.x.ai/v1"
+	DefaultXAIModel          = "grok-4-1-fast"
 )
 
 // TrailLevel defines a (peak_gain_pct, stop_floor_pct) trailing stop tier.
@@ -95,6 +103,12 @@ type Config struct {
 	LLMBaseURL          string
 	LLMModel            string
 	LLMAPIKey           string
+	DirectLLMBaseURL    string
+	DirectLLMModel      string
+	XAIModel            string
+	XAIXSearch          bool
+	XAIWebSearch        bool
+	XAIAllowedHandles   string
 	LLMEnabled          bool
 	Bind                string
 	Port                int
@@ -115,6 +129,9 @@ type Config struct {
 	MinLPLockedPct      float64
 	MaxChange1hPct      float64
 	AllowSafeToken2022  bool
+	TrenchesEnabled     bool
+	TrenchesMaxAgeMin   float64
+	MaxOpenPositions    int
 }
 
 // ValidateHTTPSURL enforces an HTTPS endpoint with a non-empty host and no credentials, query, or fragment.
@@ -452,15 +469,22 @@ func LoadConfig(envPath string) *Config {
 		execMode = "paper"
 	}
 
-	// The Vercel preset has a fixed endpoint and a separate credential. This
-	// prevents a leftover xAI key or custom base URL from being reused there.
+	// Vercel and xAI 2026 presets each have a fixed endpoint and separate credential.
+	// This prevents keys or custom base URLs from leaking across providers.
 	provider := strings.ToLower(getEnv("DESK_LLM_PROVIDER", "openai-compatible"))
 	directLLMKey := cleanAPIKey(lookup("DESK_LLM_API_KEY"))
 	xaiKey := cleanAPIKey(lookup("XAI_API_KEY"))
 	aiGatewayKey := cleanAPIKey(lookup("AI_GATEWAY_API_KEY"))
 
-	llmBaseURL := getEnv("DESK_LLM_BASE_URL", "https://api.x.ai/v1")
-	llmModel := getEnv("DESK_LLM_MODEL", getEnv("DESK_GROK_MODEL", "grok-4.7"))
+	xaiModel := getEnv("DESK_XAI_MODEL", DefaultXAIModel)
+	xaiXSearch := !strings.EqualFold(getEnv("DESK_XAI_X_SEARCH", "true"), "false")
+	xaiWebSearch := strings.EqualFold(getEnv("DESK_XAI_WEB_SEARCH", "false"), "true")
+	xaiAllowedHandles := strings.TrimSpace(lookup("DESK_XAI_ALLOWED_HANDLES"))
+
+	directLLMBaseURL := getEnv("DESK_LLM_BASE_URL", XAIBaseURL)
+	directLLMModel := getEnv("DESK_LLM_MODEL", getEnv("DESK_GROK_MODEL", "grok-4.7"))
+	llmBaseURL := directLLMBaseURL
+	llmModel := directLLMModel
 	llmAPIKey := directLLMKey
 	if llmAPIKey == "" {
 		llmAPIKey = xaiKey
@@ -470,6 +494,10 @@ func LoadConfig(envPath string) *Config {
 		llmBaseURL = VercelGatewayBaseURL
 		llmModel = getEnv("DESK_LLM_MODEL", "openai/gpt-4o-mini")
 		llmAPIKey = aiGatewayKey
+	case "xai":
+		llmBaseURL = XAIBaseURL
+		llmModel = xaiModel
+		llmAPIKey = xaiKey
 	case "openai-compatible":
 		// Keep the existing custom endpoint and xAI fallback behavior.
 	default:
@@ -548,7 +576,20 @@ func LoadConfig(envPath string) *Config {
 	} else if maxChange1hPct > MaxAllowedChange1hPct {
 		maxChange1hPct = MaxAllowedChange1hPct
 	}
-	allowSafeToken2022 := strings.EqualFold(strings.TrimSpace(os.Getenv("DESK_ALLOW_SAFE_TOKEN2022")), "true")
+	allowSafeToken2022 := strings.EqualFold(getEnv("DESK_ALLOW_SAFE_TOKEN2022", "false"), "true")
+	trenchesEnabled := strings.EqualFold(getEnv("DESK_TRENCHES_ENABLED", "false"), "true")
+	trenchesMaxAgeMin := getEnvFloat("DESK_TRENCHES_MAX_AGE_MIN", DefaultTrenchesMaxAgeMin)
+	if trenchesMaxAgeMin < MinAllowedTrenchesAgeMin {
+		trenchesMaxAgeMin = MinAllowedTrenchesAgeMin
+	} else if trenchesMaxAgeMin > MaxAllowedTrenchesAgeMin {
+		trenchesMaxAgeMin = MaxAllowedTrenchesAgeMin
+	}
+	maxOpenPositions := getEnvInt("DESK_MAX_OPEN_POSITIONS", MaxOpenPositions)
+	if maxOpenPositions < MinAllowedOpenPositions {
+		maxOpenPositions = MinAllowedOpenPositions
+	} else if maxOpenPositions > MaxAllowedOpenPositions {
+		maxOpenPositions = MaxAllowedOpenPositions
+	}
 
 	llmGate := strings.ToLower(strings.TrimSpace(getEnv("DESK_LLM_GATE", "advisory")))
 	if llmGate != "veto" {
@@ -589,6 +630,12 @@ func LoadConfig(envPath string) *Config {
 		LLMBaseURL:          llmBaseURL,
 		LLMModel:            llmModel,
 		LLMAPIKey:           llmAPIKey,
+		DirectLLMBaseURL:    directLLMBaseURL,
+		DirectLLMModel:      directLLMModel,
+		XAIModel:            xaiModel,
+		XAIXSearch:          xaiXSearch,
+		XAIWebSearch:        xaiWebSearch,
+		XAIAllowedHandles:   xaiAllowedHandles,
 		Bind:                getEnv("DESK_BIND", "127.0.0.1"),
 		Port:                port,
 		Mode:                strings.ToLower(getEnv("DESK_MODE", "demo")),
@@ -608,6 +655,9 @@ func LoadConfig(envPath string) *Config {
 		MinLPLockedPct:      minLPLockedPct,
 		MaxChange1hPct:      maxChange1hPct,
 		AllowSafeToken2022:  allowSafeToken2022,
+		TrenchesEnabled:     trenchesEnabled,
+		TrenchesMaxAgeMin:   trenchesMaxAgeMin,
+		MaxOpenPositions:    maxOpenPositions,
 	}
 	if cfg.Mode != "live" {
 		cfg.Mode = "demo"

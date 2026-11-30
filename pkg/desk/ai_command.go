@@ -262,7 +262,21 @@ func (c *Crew) RunAICommandContext(ctx context.Context, req AICommandRequest) (A
 		}
 	}
 
-	systemPrompt := `Kamu adalah Asisten Analis Memecoin Solana profesional untuk Grok Bot 6-Agent Desk (Scout, Filter, Analyst, Executor, Risk, Logger).
+	useXSearch := cfg.LLMProvider == "xai" && cfg.XAIXSearch
+	var systemPrompt string
+	cmdTimeout := 35 * time.Second
+	if useXSearch {
+		cmdTimeout = 45 * time.Second
+		systemPrompt = `Kamu adalah Asisten Analis Memecoin Solana profesional untuk Grok Bot 6-Agent Desk dengan akses x_search (X/Twitter real-time).
+TUGAS:
+1. Jawab perintah pengguna dalam Bahasa Indonesia yang padat, jelas, dan objektif dengan menggabungkan DATA LIVE DexScreener di bawah DAN pencarian sentimen/narasi X (Twitter) terkini via x_search.
+2. Cek apakah koin di tabel sedang dibahas organik di X atau ada peringatan rug/scam/dev-dump. Jika pengguna meminta cari koin viral baru di X, kamu juga boleh menyertakan alamat mint Solana (CA Base58 asli) yang kamu temukan dari postingan X terbaru — sistem akan memverifikasi ulang CA tersebut secara otomatis ke DexScreener + RPC + RugCheck (CA palsu akan dibuang otomatis).
+3. JANGAN pernah mengarang alamat mint atau angka palsu.
+4. Ingat: semua koin yang diteruskan ke Scout/Analyst tetap wajib melewati 8 hard-kill rules (cek RPC mint/freeze + RugCheck) sebelum transaksi.
+5. Balas HANYA dalam JSON valid tanpa teks tambahan di luar JSON:
+{"analysis":"ringkasan analisa 2-4 kalimat dalam Bahasa Indonesia (sebutkan temuan sentimen X jika relevan)","directive":"aturan singkat opsional untuk Analyst jika pengguna meminta kriteria rutin, atau string kosong","picks":[{"mint":"<mint Solana asli dari tabel atau X>","symbol":"SYM","verdict":"WATCH|BUY|AVOID","reason":"alasan singkat maks 120 karakter"}]}`
+	} else {
+		systemPrompt = `Kamu adalah Asisten Analis Memecoin Solana profesional untuk Grok Bot 6-Agent Desk (Scout, Filter, Analyst, Executor, Risk, Logger).
 TUGAS:
 1. Jawab perintah pengguna dalam Bahasa Indonesia yang padat, jelas, dan objektif berdasarkan DATA LIVE DexScreener yang diberikan di bawah.
 2. Analisa likuiditas, Market Cap (rasio liq/mcap sehat), Volume 5m vs 1h, perubahan harga 5m vs 1h, tekanan Buy/Sell (bs5m & bs1h), serta umur pair.
@@ -270,6 +284,7 @@ TUGAS:
 4. Ingat: semua koin yang diteruskan ke Scout/Analyst tetap wajib melewati 8 hard-kill rules (cek RPC mint/freeze + RugCheck) sebelum transaksi.
 5. Balas HANYA dalam JSON valid tanpa teks tambahan di luar JSON:
 {"analysis":"ringkasan analisa 2-4 kalimat dalam Bahasa Indonesia","directive":"aturan singkat opsional untuk Analyst jika pengguna meminta kriteria rutin, atau string kosong","picks":[{"mint":"<mint persis dari tabel>","symbol":"SYM","verdict":"WATCH|BUY|AVOID","reason":"alasan singkat maks 120 karakter"}]}`
+	}
 
 	var userMsg strings.Builder
 	fmt.Fprintf(&userMsg, "PERINTAH PENGGUNA: %s\n", prompt)
@@ -282,7 +297,7 @@ TUGAS:
 		userMsg.WriteString(table.String())
 	}
 
-	rawResp, err := c.chatCompletionWithOptions(ctx, systemPrompt, userMsg.String(), 650, 2200, 35*time.Second)
+	rawResp, err := c.completeLLMWithOptions(ctx, systemPrompt, userMsg.String(), 700, 2400, cmdTimeout, useXSearch)
 	latencyMs := time.Since(start).Milliseconds()
 
 	c.mu.Lock()
@@ -311,6 +326,35 @@ TUGAS:
 	parsed := parseAICommandResponse(rawResp)
 	rec.Analysis = parsed.Analysis
 	rec.Directive = parsed.Directive
+
+	// In xAI X Search mode, verify any newly discovered Solana CA from X against live DexScreener
+	// before accepting it (fake/hallucinated CAs still fail verification and are dropped).
+	if useXSearch && len(parsed.Picks) > 0 {
+		var extraMints []string
+		extraSeen := map[string]bool{}
+		for _, p := range parsed.Picks {
+			m := strings.TrimSpace(p.Mint)
+			if !isValidSolanaMint(m) || extraSeen[m] {
+				continue
+			}
+			if _, exists := byMint[m]; exists {
+				continue
+			}
+			extraSeen[m] = true
+			extraMints = append(extraMints, m)
+			if len(extraMints) >= maxAIWatchlistTokens {
+				break
+			}
+		}
+		if len(extraMints) > 0 {
+			for m, tc := range c.fetchBatchPairDetailsContext(ctx, extraMints) {
+				if isFinite(tc.PriceUSD) && tc.PriceUSD > 0 && isFinite(tc.LiquidityUSD) && tc.LiquidityUSD > 0 {
+					tc.Source = "xai_x_search"
+					byMint[m] = tc
+				}
+			}
+		}
+	}
 
 	seenPick := make(map[string]bool, len(parsed.Picks))
 	var verifiedPicks []AICommandPick

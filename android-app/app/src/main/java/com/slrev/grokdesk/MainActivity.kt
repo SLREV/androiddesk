@@ -508,6 +508,13 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(maxTradeInput)
 
+        container.addView(fieldLabel("Maks Posisi Terbuka (DESK_MAX_OPEN_POSITIONS · 1–20)"))
+        val maxOpenPosInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(parsed.maxOpenPositions)
+        }
+        container.addView(maxOpenPosInput)
+
         container.addView(fieldLabel("Cadangan Gas SOL Minimal (DESK_MIN_SOL_FOR_GAS)"))
         val minGasInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
@@ -586,6 +593,19 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(allowT22Check)
 
+        val trenchesEnabledCheck = CheckBox(this).apply {
+            text = "Aktifkan Feed Trenches (Graduated New Pools · PumpSwap / Raydium / Meteora; bukan bonding curve, tetap wajib lolos RPC + RugCheck)"
+            isChecked = parsed.trenchesEnabled
+        }
+        container.addView(trenchesEnabledCheck)
+
+        container.addView(fieldLabel("Maks Umur Pool Trenches (menit · 0–1440, 0 = tanpa batas)"))
+        val trenchesMaxAgeInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(parsed.trenchesMaxAgeMin)
+        }
+        container.addView(trenchesMaxAgeInput)
+
         val filterPresetRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(4), 0, dp(4))
@@ -626,6 +646,21 @@ class MainActivity : AppCompatActivity() {
         }, eqBtnParams())
         container.addView(filterPresetRow)
 
+        container.addView(Button(this).apply {
+            text = "Preset Trenches Graduated (\$10k · 180 menit)"
+            isAllCaps = false
+            setOnClickListener {
+                minLiqInput.setText("10000")
+                maxTop10Input.setText("40")
+                minLpInput.setText("70")
+                maxChg1hInput.setText("150")
+                allowT22Check.isChecked = true
+                trenchesEnabledCheck.isChecked = true
+                trenchesMaxAgeInput.setText("180")
+                Toast.makeText(this@MainActivity, "Preset Trenches Graduated diterapkan (Mint/Freeze & RugCheck tetap wajib). Klik Simpan.", Toast.LENGTH_SHORT).show()
+            }
+        })
+
         // --- Section 2: API LLM ---
         container.addView(sectionHeader("2. API LLM (Risk Gate)"))
 
@@ -651,22 +686,42 @@ class MainActivity : AppCompatActivity() {
             adapter = ArrayAdapter(
                 this@MainActivity,
                 android.R.layout.simple_spinner_dropdown_item,
-                listOf("OpenAI-Compatible (xAI / OpenAI / Custom)", "Vercel AI Gateway")
+                listOf(
+                    "OpenAI-Compatible (OpenRouter / OpenAI / Custom)",
+                    "xAI Console 2026 (Grok + X Search)",
+                    "Vercel AI Gateway"
+                )
             )
-            setSelection(if (parsed.llmProvider == "vercel") 1 else 0)
+            setSelection(
+                when (parsed.llmProvider) {
+                    "xai" -> 1
+                    "vercel" -> 2
+                    else -> 0
+                }
+            )
         }
         container.addView(providerSpinner)
 
-        val vercelPresetBtn = Button(this).apply {
-            text = "Pakai Vercel AI Gateway"
+        val llmPresetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        val xaiPresetBtn = Button(this).apply {
+            text = "Preset xAI + X Search"
             isAllCaps = false
         }
-        container.addView(vercelPresetBtn)
+        val vercelPresetBtn = Button(this).apply {
+            text = "Preset Vercel"
+            isAllCaps = false
+        }
+        llmPresetRow.addView(xaiPresetBtn, eqBtnParams())
+        llmPresetRow.addView(vercelPresetBtn, eqBtnParams())
+        container.addView(llmPresetRow)
 
         val baseUrlLabel = fieldLabel("Base URL HTTPS (DESK_LLM_BASE_URL)")
         val baseUrlInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            hint = "https://api.openai.com/v1"
+            hint = "https://openrouter.ai/api/v1"
             setText(parsed.llmBaseUrl)
             configureNoLearningIme(this)
         }
@@ -679,13 +734,14 @@ class MainActivity : AppCompatActivity() {
         container.addView(baseUrlInput)
         container.addView(vercelEndpointNote)
 
-        container.addView(fieldLabel("Model AI (DESK_LLM_MODEL)"))
+        val modelLabel = fieldLabel("Model AI (DESK_LLM_MODEL)")
         val modelInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             hint = EnvSettings.DEFAULT_VERCEL_MODEL
             setText(parsed.llmModel)
             configureNoLearningIme(this)
         }
+        container.addView(modelLabel)
         container.addView(modelInput)
 
         container.addView(fieldLabel("Cooldown AI (detik, mencegah pemborosan kuota)"))
@@ -704,11 +760,52 @@ class MainActivity : AppCompatActivity() {
         llmKeyGroup.addView(llmKeyInput)
         llmKeyGroup.addView(clearLlmKeyCheck)
         val clearXaiKeyCheck = CheckBox(this).apply {
-            text = "Hapus legacy XAI_API_KEY (tersimpan)"
+            text = "Hapus XAI_API_KEY (tersimpan)"
             visibility = if (parsed.hasXaiApiKey) View.VISIBLE else View.GONE
         }
         llmKeyGroup.addView(clearXaiKeyCheck)
         container.addView(llmKeyGroup)
+
+        // xAI Console 2026 (Responses API + X Search) group
+        val xaiGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        xaiGroup.addView(TextView(this).apply {
+            text = "Endpoint tetap xAI 2026: ${EnvSettings.XAI_BASE_URL}/responses (tool server-side x_search). Kredensial OpenRouter Anda tetap aman tersimpan."
+            textSize = 11.5f
+            setPadding(0, dp(4), 0, dp(4))
+        })
+        xaiGroup.addView(fieldLabel("Model xAI (DESK_XAI_MODEL)"))
+        val xaiModelInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            hint = EnvSettings.DEFAULT_XAI_MODEL
+            setText(parsed.xaiModel)
+            configureNoLearningIme(this)
+        }
+        xaiGroup.addView(xaiModelInput)
+        val xaiKeyStatus = if (parsed.hasXaiApiKey) "Tersimpan" else "Kosong"
+        xaiGroup.addView(fieldLabel("xAI Console API Key (XAI_API_KEY · console.x.ai) · Status: $xaiKeyStatus"))
+        val xaiKeyInput = secretEditText("xai-... (kosongkan untuk pertahankan)")
+        val clearXaiDirectCheck = CheckBox(this).apply { text = "Hapus XAI_API_KEY" }
+        xaiGroup.addView(xaiKeyInput)
+        xaiGroup.addView(clearXaiDirectCheck)
+        val xaiXSearchCheck = CheckBox(this).apply {
+            text = "Aktifkan Live X Search (x_search · 48 jam terakhir)"
+            isChecked = parsed.xaiXSearch
+        }
+        val xaiWebSearchCheck = CheckBox(this).apply {
+            text = "Aktifkan Web Search (opsional · biaya tambahan)"
+            isChecked = parsed.xaiWebSearch
+        }
+        xaiGroup.addView(xaiXSearchCheck)
+        xaiGroup.addView(xaiWebSearchCheck)
+        xaiGroup.addView(fieldLabel("Filter Akun X Opsional (maks 10, pisahkan koma)"))
+        val xaiHandlesInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            hint = "mis. lookonchain,solana (kosong = seluruh X)"
+            setText(parsed.xaiAllowedHandles)
+            configureNoLearningIme(this)
+        }
+        xaiGroup.addView(xaiHandlesInput)
+        container.addView(xaiGroup)
 
         // Vercel AI Gateway key group
         val vercelKeyGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -720,27 +817,43 @@ class MainActivity : AppCompatActivity() {
         vercelKeyGroup.addView(clearVercelKeyCheck)
         container.addView(vercelKeyGroup)
 
-        fun updateProviderVisibility(isVercel: Boolean) {
-            baseUrlLabel.visibility = if (isVercel) View.GONE else View.VISIBLE
-            baseUrlInput.visibility = if (isVercel) View.GONE else View.VISIBLE
+        fun updateProviderVisibility(pos: Int) {
+            val isXai = pos == 1
+            val isVercel = pos == 2
+            baseUrlLabel.visibility = if (isXai || isVercel) View.GONE else View.VISIBLE
+            baseUrlInput.visibility = if (isXai || isVercel) View.GONE else View.VISIBLE
             vercelEndpointNote.visibility = if (isVercel) View.VISIBLE else View.GONE
-            llmKeyGroup.visibility = if (isVercel) View.GONE else View.VISIBLE
+            modelLabel.visibility = if (isXai) View.GONE else View.VISIBLE
+            modelInput.visibility = if (isXai) View.GONE else View.VISIBLE
+            llmKeyGroup.visibility = if (isXai || isVercel) View.GONE else View.VISIBLE
+            xaiGroup.visibility = if (isXai) View.VISIBLE else View.GONE
             vercelKeyGroup.visibility = if (isVercel) View.VISIBLE else View.GONE
         }
-        updateProviderVisibility(parsed.llmProvider == "vercel")
+        updateProviderVisibility(providerSpinner.selectedItemPosition)
 
         providerSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                updateProviderVisibility(position == 1)
+                updateProviderVisibility(position)
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        vercelPresetBtn.setOnClickListener {
+        xaiPresetBtn.setOnClickListener {
             providerSpinner.setSelection(1)
             llmEnabledCheck.isChecked = true
+            if (xaiModelInput.text.toString().isBlank()) {
+                xaiModelInput.setText(EnvSettings.DEFAULT_XAI_MODEL)
+            }
+            xaiXSearchCheck.isChecked = true
+            updateProviderVisibility(1)
+            Toast.makeText(this, "Preset xAI Console 2026 + X Search dipilih. Isi XAI_API_KEY lalu simpan.", Toast.LENGTH_LONG).show()
+        }
+
+        vercelPresetBtn.setOnClickListener {
+            providerSpinner.setSelection(2)
+            llmEnabledCheck.isChecked = true
             modelInput.setText(EnvSettings.DEFAULT_VERCEL_MODEL)
-            updateProviderVisibility(true)
+            updateProviderVisibility(2)
             Toast.makeText(this, "Isi AI_GATEWAY_API_KEY lalu simpan. Model dapat diubah.", Toast.LENGTH_LONG).show()
         }
 
@@ -826,12 +939,17 @@ class MainActivity : AppCompatActivity() {
                     2 -> "live"
                     else -> "paper"
                 }
+                val providerSelection = when (providerSpinner.selectedItemPosition) {
+                    1 -> "xai"
+                    2 -> "vercel"
+                    else -> "openai-compatible"
+                }
                 val form = EnvFormInput(
                     mode = if (modeSpinner.selectedItemPosition == 1) "live" else "demo",
                     executionMode = execSelection,
                     intervalSec = intervalInput.text.toString(),
                     llmEnabled = llmEnabledCheck.isChecked,
-                    llmProvider = if (providerSpinner.selectedItemPosition == 1) "vercel" else "openai-compatible",
+                    llmProvider = providerSelection,
                     llmBaseUrl = baseUrlInput.text.toString(),
                     llmModel = modelInput.text.toString(),
                     llmCooldownSec = cooldownInput.text.toString(),
@@ -855,7 +973,15 @@ class MainActivity : AppCompatActivity() {
                     maxTop10Pct = maxTop10Input.text.toString(),
                     minLpLockedPct = minLpInput.text.toString(),
                     maxChange1hPct = maxChg1hInput.text.toString(),
-                    allowSafeToken2022 = allowT22Check.isChecked
+                    allowSafeToken2022 = allowT22Check.isChecked,
+                    xaiModel = xaiModelInput.text.toString(),
+                    xaiXSearch = xaiXSearchCheck.isChecked,
+                    xaiWebSearch = xaiWebSearchCheck.isChecked,
+                    xaiAllowedHandles = xaiHandlesInput.text.toString(),
+                    xaiApiKey = buildSecretChange(xaiKeyInput.text.toString(), clearXaiDirectCheck.isChecked),
+                    trenchesEnabled = trenchesEnabledCheck.isChecked,
+                    trenchesMaxAgeMin = trenchesMaxAgeInput.text.toString(),
+                    maxOpenPositions = maxOpenPosInput.text.toString()
                 )
                 val validationError = EnvSettings.validate(form)
                 if (validationError != null) {
