@@ -270,19 +270,24 @@ class EnvSettingsTest {
             llmModel = "openai/gpt-4o-mini",
             llmCooldownSec = "300",
             trenchesEnabled = true,
-            trenchesMaxAgeMin = "180"
+            trenchesMaxAgeMin = "180",
+            maxOpenPositions = "6"
         )
         assertNull(EnvSettings.validate(input))
         assertNotNull(EnvSettings.validate(input.copy(trenchesMaxAgeMin = "-1")))
         assertNotNull(EnvSettings.validate(input.copy(trenchesMaxAgeMin = "2000")))
+        assertNotNull(EnvSettings.validate(input.copy(maxOpenPositions = "0")))
+        assertNotNull(EnvSettings.validate(input.copy(maxOpenPositions = "25")))
 
         val written = EnvSettings.apply("DESK_MODE=live\n", input)
         val map = EnvSettings.parseMap(written)
         assertEquals("true", map["DESK_TRENCHES_ENABLED"])
         assertEquals("180", map["DESK_TRENCHES_MAX_AGE_MIN"])
+        assertEquals("6", map["DESK_MAX_OPEN_POSITIONS"])
 
         val cfg = EnvSettings.parse(written)
         assertTrue(cfg.trenchesEnabled)
         assertEquals("180", cfg.trenchesMaxAgeMin)
+        assertEquals("6", cfg.maxOpenPositions)
     }
 }

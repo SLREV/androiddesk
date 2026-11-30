@@ -530,6 +530,12 @@ func (s *Server) buildSettingsSnapshot() SettingsSnapshot {
 			uiModel = cfg.DirectLLMModel
 		}
 	}
+	maxOpen := cfg.MaxOpenPositions
+	if maxOpen < MinAllowedOpenPositions {
+		maxOpen = MaxOpenPositions
+	} else if maxOpen > MaxAllowedOpenPositions {
+		maxOpen = MaxAllowedOpenPositions
+	}
 	return SettingsSnapshot{
 		Mode:                cfg.Mode,
 		ExecutionMode:       cfg.ExecutionMode,
@@ -567,6 +573,7 @@ func (s *Server) buildSettingsSnapshot() SettingsSnapshot {
 		AllowSafeToken2022:  cfg.AllowSafeToken2022,
 		TrenchesEnabled:     cfg.TrenchesEnabled,
 		TrenchesMaxAgeMin:   cfg.TrenchesMaxAgeMin,
+		MaxOpenPositions:    maxOpen,
 		LiveArmed:           armed,
 		LiveStatus:          liveStatus,
 		EnvWritable:         strings.TrimSpace(cfg.EnvPath) != "",
@@ -994,6 +1001,14 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			updates["DESK_TRENCHES_MAX_AGE_MIN"] = strconv.FormatFloat(v, 'f', -1, 64)
 		}
+		if req.MaxOpenPositions != nil {
+			v := *req.MaxOpenPositions
+			if v < MinAllowedOpenPositions || v > MaxAllowedOpenPositions {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("DESK_MAX_OPEN_POSITIONS harus antara %d dan %d", MinAllowedOpenPositions, MaxAllowedOpenPositions))
+				return
+			}
+			updates["DESK_MAX_OPEN_POSITIONS"] = strconv.Itoa(v)
+		}
 
 		if err := UpdateDotEnvFile(cur.EnvPath, updates, removals); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "gagal menyimpan .env: "+err.Error())
@@ -1130,11 +1145,18 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 		scoutBadge = fmt.Sprintf("%d cyc · %d WL", st.CycleCount, len(st.AIWatchlist))
 	}
 
+	maxOpen := cfg.MaxOpenPositions
+	if maxOpen < MinAllowedOpenPositions {
+		maxOpen = MaxOpenPositions
+	} else if maxOpen > MaxAllowedOpenPositions {
+		maxOpen = MaxAllowedOpenPositions
+	}
+
 	agents := map[string]any{
 		"scout":    map[string]any{"last": agentLast["scout"], "badge": scoutBadge},
 		"filter":   map[string]any{"last": agentLast["filter"], "badge": fmt.Sprintf("%d killed", killedTotal)},
 		"analyst":  map[string]any{"last": agentLast["analyst"], "badge": analystBadge},
-		"executor": map[string]any{"last": agentLast["executor"], "badge": fmt.Sprintf("%d open", len(st.OpenPositions))},
+		"executor": map[string]any{"last": agentLast["executor"], "badge": fmt.Sprintf("%d/%d open", len(st.OpenPositions), maxOpen)},
 		"risk":     map[string]any{"last": agentLast["risk"], "badge": "-6% / trail"},
 		"logger":   map[string]any{"last": loggerLast, "badge": fmt.Sprintf("%d logs", len(st.RecentLogs))},
 	}
@@ -1166,6 +1188,7 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 		"xai_x_search":         cfg.LLMProvider == "xai" && cfg.XAIXSearch,
 		"trenches_enabled":     cfg.TrenchesEnabled,
 		"trenches_max_age_min": cfg.TrenchesMaxAgeMin,
+		"max_open_positions":   maxOpen,
 		"rpc_configured":       rpcConfigured,
 		"wallet_pubkey":        walletPub,
 		"has_signer":           hasSigner,

@@ -16,9 +16,11 @@ import (
 const (
 	LiveConfirmPhrase    = "I_UNDERSTAND_REAL_MONEY"
 	EquityStartUSD       = 150.0
-	MaxSizePct           = 0.08
-	MaxOpenPositions     = 3
-	StopPct              = -6.0
+	MaxSizePct              = 0.08
+	MaxOpenPositions        = 3
+	MinAllowedOpenPositions = 1
+	MaxAllowedOpenPositions = 20
+	StopPct                 = -6.0
 	TakeHalfAtPct        = 100.0
 	MaxHoldHours         = 4.0
 	DayStopPct           = -15.0
@@ -129,6 +131,7 @@ type Config struct {
 	AllowSafeToken2022  bool
 	TrenchesEnabled     bool
 	TrenchesMaxAgeMin   float64
+	MaxOpenPositions    int
 }
 
 // ValidateHTTPSURL enforces an HTTPS endpoint with a non-empty host and no credentials, query, or fragment.
@@ -581,6 +584,12 @@ func LoadConfig(envPath string) *Config {
 	} else if trenchesMaxAgeMin > MaxAllowedTrenchesAgeMin {
 		trenchesMaxAgeMin = MaxAllowedTrenchesAgeMin
 	}
+	maxOpenPositions := getEnvInt("DESK_MAX_OPEN_POSITIONS", MaxOpenPositions)
+	if maxOpenPositions < MinAllowedOpenPositions {
+		maxOpenPositions = MinAllowedOpenPositions
+	} else if maxOpenPositions > MaxAllowedOpenPositions {
+		maxOpenPositions = MaxAllowedOpenPositions
+	}
 
 	llmGate := strings.ToLower(strings.TrimSpace(getEnv("DESK_LLM_GATE", "advisory")))
 	if llmGate != "veto" {
@@ -648,6 +657,7 @@ func LoadConfig(envPath string) *Config {
 		AllowSafeToken2022:  allowSafeToken2022,
 		TrenchesEnabled:     trenchesEnabled,
 		TrenchesMaxAgeMin:   trenchesMaxAgeMin,
+		MaxOpenPositions:    maxOpenPositions,
 	}
 	if cfg.Mode != "live" {
 		cfg.Mode = "demo"

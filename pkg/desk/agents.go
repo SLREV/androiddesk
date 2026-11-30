@@ -108,6 +108,19 @@ func (c *Crew) filterThresholds() filterThresholds {
 	return ft
 }
 
+func (c *Crew) maxOpenPositionsLocked() int {
+	if c.cfg == nil || c.cfg.MaxOpenPositions <= 0 {
+		return MaxOpenPositions
+	}
+	if c.cfg.MaxOpenPositions < MinAllowedOpenPositions {
+		return MinAllowedOpenPositions
+	}
+	if c.cfg.MaxOpenPositions > MaxAllowedOpenPositions {
+		return MaxAllowedOpenPositions
+	}
+	return c.cfg.MaxOpenPositions
+}
+
 func newKilledByRuleMap() map[string]int {
 	return map[string]int{
 		"liq < $40k":    0,
@@ -914,8 +927,9 @@ func (c *Crew) runOnceContext(ctx context.Context) DeskState {
 		diag.TopBlocker = fmt.Sprintf("Berhasil eksekusi %d posisi", diag.Executed)
 	case stopped:
 		diag.TopBlocker = "STOP darurat aktif"
-	case len(c.state.OpenPositions) >= MaxOpenPositions:
-		diag.TopBlocker = fmt.Sprintf("Slot penuh (%d/%d posisi terbuka)", len(c.state.OpenPositions), MaxOpenPositions)
+	case len(c.state.OpenPositions) >= c.maxOpenPositionsLocked():
+		maxOpen := c.maxOpenPositionsLocked()
+		diag.TopBlocker = fmt.Sprintf("Slot penuh (%d/%d posisi terbuka)", len(c.state.OpenPositions), maxOpen)
 	case c.lastExecErr != "":
 		diag.TopBlocker = c.lastExecErr
 	case diag.AnalystPass > 0 && diag.Executed == 0:
@@ -1300,7 +1314,7 @@ func (c *Crew) fetchGeckoTerminalNewPoolsMintsContext(ctx context.Context, limit
 	if endpoint == "" {
 		endpoint = GeckoTerminalNewPoolsURL
 	}
-	ft := filterThresholdsFromConfig(cfg)
+	ft := c.filterThresholds()
 	maxAgeMin := DefaultTrenchesMaxAgeMin
 	if cfg != nil && isFinite(cfg.TrenchesMaxAgeMin) && cfg.TrenchesMaxAgeMin >= MinAllowedTrenchesAgeMin {
 		maxAgeMin = cfg.TrenchesMaxAgeMin
@@ -2041,7 +2055,7 @@ func (c *Crew) runExecutor(ctx context.Context, t TokenCandidate) {
 	if c.state.Stopped || c.isStopFilePresent() {
 		return
 	}
-	if len(c.state.OpenPositions) >= MaxOpenPositions {
+	if len(c.state.OpenPositions) >= c.maxOpenPositionsLocked() {
 		return
 	}
 	for _, p := range c.state.OpenPositions {
@@ -2076,7 +2090,7 @@ func (c *Crew) runExecutor(ctx context.Context, t TokenCandidate) {
 			c.mu.Unlock()
 			c.syncWalletBalanceContext(ctx)
 			c.mu.Lock()
-			if ctx.Err() != nil || c.state.Stopped || c.isStopFilePresent() || len(c.state.OpenPositions) >= MaxOpenPositions {
+			if ctx.Err() != nil || c.state.Stopped || c.isStopFilePresent() || len(c.state.OpenPositions) >= c.maxOpenPositionsLocked() {
 				return
 			}
 			for _, p := range c.state.OpenPositions {
@@ -2146,7 +2160,7 @@ func (c *Crew) runExecutor(ctx context.Context, t TokenCandidate) {
 			return
 		}
 		c.addLogLocked("Wallet", "INFO", fmt.Sprintf("DRYRUN SIM OK %s out=%s", t.Symbol, res.OutAmount))
-		if ctx.Err() != nil || c.state.Stopped || c.isStopFilePresent() || len(c.state.OpenPositions) >= MaxOpenPositions {
+		if ctx.Err() != nil || c.state.Stopped || c.isStopFilePresent() || len(c.state.OpenPositions) >= c.maxOpenPositionsLocked() {
 			return
 		}
 		for _, p := range c.state.OpenPositions {

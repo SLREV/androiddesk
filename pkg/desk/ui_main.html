@@ -326,29 +326,33 @@
             <input id="sMaxTrade" type="number" min="0.5" max="10000" step="0.5" value="2">
           </div>
           <div class="field">
-            <label for="sMinGas">Cadangan Gas SOL Minimal</label>
-            <input id="sMinGas" type="number" min="0.005" max="10" step="0.005" value="0.02">
+            <label for="sMaxOpenPos">Maks Posisi Terbuka (1–20)</label>
+            <input id="sMaxOpenPos" type="number" min="1" max="20" step="1" value="3">
           </div>
         </div>
         <div class="field-row">
+          <div class="field">
+            <label for="sMinGas">Cadangan Gas SOL Minimal</label>
+            <input id="sMinGas" type="number" min="0.005" max="10" step="0.005" value="0.02">
+          </div>
           <div class="field">
             <label for="sInterval">Interval Siklus (detik)</label>
             <input id="sInterval" type="number" min="2" max="86400" step="1" value="8">
           </div>
+        </div>
+        <div class="field-row">
           <div class="field">
             <label for="sConfirmSec">Timeout Konfirmasi TX (detik)</label>
             <input id="sConfirmSec" type="number" min="10" max="180" step="5" value="45">
           </div>
-        </div>
-        <div class="field-row">
           <div class="field">
             <label for="sMaxImpact">Maks Price Impact (%)</label>
             <input id="sMaxImpact" type="number" min="0.5" max="25" step="0.5" value="5">
           </div>
-          <div class="field">
-            <label for="sRugCheck">RugCheck API URL (HTTPS)</label>
-            <input id="sRugCheck" class="mono" type="text" placeholder="https://api.rugcheck.xyz">
-          </div>
+        </div>
+        <div class="field">
+          <label for="sRugCheck">RugCheck API URL (HTTPS)</label>
+          <input id="sRugCheck" class="mono" type="text" placeholder="https://api.rugcheck.xyz">
         </div>
         <div class="preset-bar">
           <span class="muted">Filter Scout (keamanan inti tetap wajib):</span>
@@ -763,7 +767,8 @@
 
     const open = st.open_positions || [];
     $("#posCard").style.display = open.length ? "block" : "none";
-    $("#posCount").textContent = `${open.length} open`;
+    const maxOpen = Number(st.max_open_positions || 3);
+    $("#posCount").textContent = `${open.length}/${maxOpen} open`;
     const isB58 = (s)=>typeof s==="string" && /^[1-9A-HJ-NP-Za-km-z]{32,100}$/.test(s);
     $("#posList").innerHTML = open.map(p=>{
       const txHtml = isB58(p.tx_sig) ? ` · <a href="https://solscan.io/tx/${esc(p.tx_sig)}" target="_blank" rel="noopener noreferrer" style="color:var(--blue)">tx</a>` : "";
@@ -1264,6 +1269,7 @@
       $("#sExecMode").value = (s.execution_mode === "live" || s.execution_mode === "dryrun") ? s.execution_mode : "paper";
       $("#sLiveConfirm").value = s.live_confirm || "";
       $("#sMaxTrade").value = s.max_live_trade_usd ?? 2;
+      $("#sMaxOpenPos").value = s.max_open_positions ?? 3;
       $("#sMinGas").value = s.min_sol_for_gas ?? 0.02;
       $("#sInterval").value = s.interval_sec ?? 8;
       $("#sConfirmSec").value = s.tx_confirm_timeout_sec ?? 45;
@@ -1342,6 +1348,7 @@
       execution_mode: $("#sExecMode").value,
       live_confirm: $("#sLiveConfirm").value.trim(),
       max_live_trade_usd: Number($("#sMaxTrade").value),
+      max_open_positions: Math.round(Number($("#sMaxOpenPos").value)),
       min_sol_for_gas: Number($("#sMinGas").value),
       interval_sec: Number($("#sInterval").value),
       tx_confirm_timeout_sec: Math.round(Number($("#sConfirmSec").value)),

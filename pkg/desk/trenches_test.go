@@ -123,13 +123,71 @@ func TestScoutDiscoverTrenchesGraduatedFeedAndSafetyFailClosed(t *testing.T) {
 	if len(got) != 1 || got[0].Mint != trenchesMint || got[0].Source != "trenches" || got[0].Symbol != "GRAD" {
 		t.Fatalf("unexpected trenches discovery result: %+v", got)
 	}
-	if ok, reason := runFilterWithThresholds(got[0], filterThresholdsFromConfig(cfg)); ok || !strings.Contains(reason, "rule #8") {
+	if ok, reason := runFilterWithThresholds(got[0], crew.filterThresholds()); ok || !strings.Contains(reason, "rule #8") {
 		t.Fatalf("trenches coin must still fail closed on rule #8 without complete RPC/RugCheck data: ok=%v reason=%q", ok, reason)
 	}
 }
 
+func TestMaxOpenPositionsConfigExecutorAndSettings(t *testing.T) {
+	t.Setenv("DESK_MAX_OPEN_POSITIONS", "")
+	if err := os.Unsetenv("DESK_MAX_OPEN_POSITIONS"); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("DESK_MODE=demo\nDESK_EXECUTION_MODE=paper\nDESK_MAX_OPEN_POSITIONS=5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := LoadConfig(envPath)
+	if cfg.MaxOpenPositions != 5 {
+		t.Fatalf("LoadConfig MaxOpenPositions = %d, want 5", cfg.MaxOpenPositions)
+	}
+
+	// Verify clamping lower and upper bounds.
+	if err := os.WriteFile(envPath, []byte("DESK_MAX_OPEN_POSITIONS=0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadConfig(envPath).MaxOpenPositions; got != MinAllowedOpenPositions {
+		t.Fatalf("clamped min MaxOpenPositions = %d, want %d", got, MinAllowedOpenPositions)
+	}
+	if err := os.WriteFile(envPath, []byte("DESK_MAX_OPEN_POSITIONS=99\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadConfig(envPath).MaxOpenPositions; got != MaxAllowedOpenPositions {
+		t.Fatalf("clamped max MaxOpenPositions = %d, want %d", got, MaxAllowedOpenPositions)
+	}
+
+	// Verify runExecutor enforces MaxOpenPositions=1 (blocks 2nd) and MaxOpenPositions=5 (allows 5).
+	cfgExec := &Config{
+		DataDir:          t.TempDir(),
+		Mode:             "demo",
+		ExecutionMode:    "paper",
+		Paper:            true,
+		MaxOpenPositions: 1,
+	}
+	crew := NewCrew(cfgExec)
+	crew.runExecutor(context.Background(), TokenCandidate{Mint: "DemoMint1", Symbol: "TOK1", PriceUSD: 1.0, Score: 80})
+	crew.runExecutor(context.Background(), TokenCandidate{Mint: "DemoMint2", Symbol: "TOK2", PriceUSD: 1.0, Score: 80})
+	if n := len(crew.StateSnapshot().OpenPositions); n != 1 {
+		t.Fatalf("expected 1 open position when MaxOpenPositions=1, got %d", n)
+	}
+
+	cfgExec.MaxOpenPositions = 5
+	crew.ApplyConfig(cfgExec)
+	crew.runExecutor(context.Background(), TokenCandidate{Mint: "DemoMint2", Symbol: "TOK2", PriceUSD: 1.0, Score: 80})
+	crew.runExecutor(context.Background(), TokenCandidate{Mint: "DemoMint3", Symbol: "TOK3", PriceUSD: 1.0, Score: 80})
+	crew.runExecutor(context.Background(), TokenCandidate{Mint: "DemoMint4", Symbol: "TOK4", PriceUSD: 1.0, Score: 80})
+	crew.runExecutor(context.Background(), TokenCandidate{Mint: "DemoMint5", Symbol: "TOK5", PriceUSD: 1.0, Score: 80})
+	crew.runExecutor(context.Background(), TokenCandidate{Mint: "DemoMint6", Symbol: "TOK6", PriceUSD: 1.0, Score: 80})
+	if n := len(crew.StateSnapshot().OpenPositions); n != 5 {
+		t.Fatalf("expected 5 open positions when MaxOpenPositions=5, got %d", n)
+	}
+}
+
 func TestDashboardSettingsTrenchesRoundTrip(t *testing.T) {
-	for _, key := range []string{"DESK_TRENCHES_ENABLED", "DESK_TRENCHES_MAX_AGE_MIN", "DESK_MIN_LIQUIDITY_USD"} {
+	for _, key := range []string{"DESK_TRENCHES_ENABLED", "DESK_TRENCHES_MAX_AGE_MIN", "DESK_MIN_LIQUIDITY_USD", "DESK_MAX_OPEN_POSITIONS"} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal(err)
@@ -175,7 +233,7 @@ func TestDashboardSettingsTrenchesRoundTrip(t *testing.T) {
 		return client.Do(req)
 	}
 
-	// Out-of-range age rejected with HTTP 400.
+	// Out-of-range age or max_open_positions rejected with HTTP 400.
 	badResp, err := postJSON(`{"mode":"demo","execution_mode":"paper","trenches_enabled":true,"trenches_max_age_min":5000}`)
 	if err != nil {
 		t.Fatal(err)
@@ -184,9 +242,17 @@ func TestDashboardSettingsTrenchesRoundTrip(t *testing.T) {
 	if badResp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("out-of-range trenches_max_age_min status = %d, want 400", badResp.StatusCode)
 	}
+	badOpenResp, err := postJSON(`{"mode":"demo","execution_mode":"paper","max_open_positions":25}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badOpenResp.Body.Close()
+	if badOpenResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("out-of-range max_open_positions status = %d, want 400", badOpenResp.StatusCode)
+	}
 
-	// Valid trenches update persisted & reflected in snapshot + active config.
-	okResp, err := postJSON(`{"mode":"demo","execution_mode":"paper","min_liquidity_usd":10000,"trenches_enabled":true,"trenches_max_age_min":180}`)
+	// Valid trenches + max_open_positions update persisted & reflected in snapshot + active config.
+	okResp, err := postJSON(`{"mode":"demo","execution_mode":"paper","min_liquidity_usd":10000,"trenches_enabled":true,"trenches_max_age_min":180,"max_open_positions":6}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,14 +268,17 @@ func TestDashboardSettingsTrenchesRoundTrip(t *testing.T) {
 	if okResp.StatusCode != http.StatusOK || !out.OK {
 		t.Fatalf("POST /api/settings failed: status=%d out=%+v", okResp.StatusCode, out)
 	}
-	if !out.Settings.TrenchesEnabled || out.Settings.TrenchesMaxAgeMin != 180 {
-		t.Fatalf("unexpected trenches settings snapshot: %+v", out.Settings)
+	if !out.Settings.TrenchesEnabled || out.Settings.TrenchesMaxAgeMin != 180 || out.Settings.MaxOpenPositions != 6 {
+		t.Fatalf("unexpected trenches/open-positions settings snapshot: %+v", out.Settings)
 	}
 	if enabled, _ := out.State["trenches_enabled"].(bool); !enabled {
 		t.Fatalf("expected state.trenches_enabled=true, got %v", out.State["trenches_enabled"])
 	}
+	if maxOpenVal, _ := out.State["max_open_positions"].(float64); int(maxOpenVal) != 6 {
+		t.Fatalf("expected state.max_open_positions=6, got %v", out.State["max_open_positions"])
+	}
 	active := crew.ConfigSnapshot()
-	if !active.TrenchesEnabled || active.TrenchesMaxAgeMin != 180 {
-		t.Fatalf("unexpected active crew trenches config: %+v", active)
+	if !active.TrenchesEnabled || active.TrenchesMaxAgeMin != 180 || active.MaxOpenPositions != 6 {
+		t.Fatalf("unexpected active crew trenches/open-positions config: %+v", active)
 	}
 }

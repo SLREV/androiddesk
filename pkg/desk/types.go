@@ -214,6 +214,7 @@ type SettingsSnapshot struct {
 	AllowSafeToken2022  bool     `json:"allow_safe_token2022"`
 	TrenchesEnabled     bool     `json:"trenches_enabled"`
 	TrenchesMaxAgeMin   float64  `json:"trenches_max_age_min"`
+	MaxOpenPositions    int      `json:"max_open_positions"`
 	IntervalSec         float64  `json:"interval_sec"`
 	LLMEnabled          bool     `json:"llm_enabled"`
 	LLMGate             string   `json:"llm_gate"`
@@ -258,6 +259,7 @@ type SettingsUpdate struct {
 	AllowSafeToken2022    *bool    `json:"allow_safe_token2022,omitempty"`
 	TrenchesEnabled       *bool    `json:"trenches_enabled,omitempty"`
 	TrenchesMaxAgeMin     *float64 `json:"trenches_max_age_min,omitempty"`
+	MaxOpenPositions      *int     `json:"max_open_positions,omitempty"`
 	IntervalSec           *float64 `json:"interval_sec,omitempty"`
 	LLMEnabled            *bool    `json:"llm_enabled,omitempty"`
 	LLMGate               string   `json:"llm_gate,omitempty"`

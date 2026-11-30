@@ -508,6 +508,13 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(maxTradeInput)
 
+        container.addView(fieldLabel("Maks Posisi Terbuka (DESK_MAX_OPEN_POSITIONS · 1–20)"))
+        val maxOpenPosInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(parsed.maxOpenPositions)
+        }
+        container.addView(maxOpenPosInput)
+
         container.addView(fieldLabel("Cadangan Gas SOL Minimal (DESK_MIN_SOL_FOR_GAS)"))
         val minGasInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
@@ -973,7 +980,8 @@ class MainActivity : AppCompatActivity() {
                     xaiAllowedHandles = xaiHandlesInput.text.toString(),
                     xaiApiKey = buildSecretChange(xaiKeyInput.text.toString(), clearXaiDirectCheck.isChecked),
                     trenchesEnabled = trenchesEnabledCheck.isChecked,
-                    trenchesMaxAgeMin = trenchesMaxAgeInput.text.toString()
+                    trenchesMaxAgeMin = trenchesMaxAgeInput.text.toString(),
+                    maxOpenPositions = maxOpenPosInput.text.toString()
                 )
                 val validationError = EnvSettings.validate(form)
                 if (validationError != null) {
