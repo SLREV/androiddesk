@@ -205,4 +205,56 @@ class EnvSettingsTest {
         assertTrue(armedReady)
         assertTrue(msgReady.contains("AKTIF"))
     }
+
+    @Test
+    fun xaiModePreservesOpenRouterCredentialsAndNormalizesHandles() {
+        val original = """
+            DESK_MODE=live
+            DESK_LLM_PROVIDER=openai-compatible
+            DESK_LLM_BASE_URL=https://openrouter.ai/api/v1
+            DESK_LLM_MODEL=qwen/qwen3-coder:free
+            DESK_LLM_API_KEY=sk-or-v1-keepme
+        """.trimIndent() + "\n"
+
+        val input = EnvFormInput(
+            mode = "live",
+            executionMode = "paper",
+            intervalSec = "8",
+            llmEnabled = true,
+            llmProvider = "xai",
+            llmBaseUrl = "https://openrouter.ai/api/v1",
+            llmModel = "qwen/qwen3-coder:free",
+            llmCooldownSec = "300",
+            xaiModel = "grok-4-1-fast",
+            xaiXSearch = true,
+            xaiWebSearch = false,
+            xaiAllowedHandles = "@lookonchain, solana, @LOOKONCHAIN, bad-handle!",
+            xaiApiKey = SecretChange(SecretAction.REPLACE, "xai-test-key-123")
+        )
+        assertNull(EnvSettings.validate(input))
+        val updated = EnvSettings.apply(original, input)
+        val map = EnvSettings.parseMap(updated)
+        assertEquals("xai", map["DESK_LLM_PROVIDER"])
+        assertEquals("grok-4-1-fast", map["DESK_XAI_MODEL"])
+        assertEquals("true", map["DESK_XAI_X_SEARCH"])
+        assertEquals("false", map["DESK_XAI_WEB_SEARCH"])
+        assertEquals("lookonchain,solana", map["DESK_XAI_ALLOWED_HANDLES"])
+        assertEquals("xai-test-key-123", map["XAI_API_KEY"])
+        // OpenRouter settings remain untouched for instant switch-back.
+        assertEquals("https://openrouter.ai/api/v1", map["DESK_LLM_BASE_URL"])
+        assertEquals("qwen/qwen3-coder:free", map["DESK_LLM_MODEL"])
+        assertEquals("sk-or-v1-keepme", map["DESK_LLM_API_KEY"])
+
+        val reparsed = EnvSettings.parse(updated)
+        assertEquals("xai", reparsed.llmProvider)
+        assertEquals("grok-4-1-fast", reparsed.xaiModel)
+        assertTrue(reparsed.xaiXSearch)
+        assertFalse(reparsed.xaiWebSearch)
+        assertEquals("lookonchain,solana", reparsed.xaiAllowedHandles)
+        assertTrue(reparsed.hasXaiApiKey)
+        assertTrue(reparsed.hasLlmApiKey)
+
+        // Invalid handles rejected
+        assertNotNull(EnvSettings.validate(input.copy(xaiAllowedHandles = "!!!bad!!!")))
+    }
 }

@@ -218,6 +218,10 @@ type SettingsSnapshot struct {
 	LLMProvider         string   `json:"llm_provider"`
 	LLMBaseURL          string   `json:"llm_base_url"`
 	LLMModel            string   `json:"llm_model"`
+	XAIModel            string   `json:"xai_model"`
+	XAIXSearch          bool     `json:"xai_x_search"`
+	XAIWebSearch        bool     `json:"xai_web_search"`
+	XAIAllowedHandles   string   `json:"xai_allowed_handles"`
 	LLMCooldownSec      float64  `json:"llm_cooldown_sec"`
 	HasLLMAPIKey        bool     `json:"has_llm_api_key"`
 	HasAIGatewayKey     bool     `json:"has_ai_gateway_key"`
@@ -256,11 +260,16 @@ type SettingsUpdate struct {
 	LLMProvider           string   `json:"llm_provider"`
 	LLMBaseURL            string   `json:"llm_base_url"`
 	LLMModel              string   `json:"llm_model"`
+	XAIModel              string   `json:"xai_model,omitempty"`
+	XAIXSearch            *bool    `json:"xai_x_search,omitempty"`
+	XAIWebSearch          *bool    `json:"xai_web_search,omitempty"`
+	XAIAllowedHandles     *string  `json:"xai_allowed_handles,omitempty"`
 	LLMCooldownSec        *float64 `json:"llm_cooldown_sec,omitempty"`
 	LLMAPIKey             string   `json:"llm_api_key,omitempty"`
 	ClearLLMAPIKey        bool     `json:"clear_llm_api_key,omitempty"`
 	AIGatewayAPIKey       string   `json:"ai_gateway_api_key,omitempty"`
 	ClearAIGatewayKey     bool     `json:"clear_ai_gateway_key,omitempty"`
+	XAIAPIKey             string   `json:"xai_api_key,omitempty"`
 	ClearXAIAPIKey        bool     `json:"clear_xai_api_key,omitempty"`
 	SolanaRPCURL          *string  `json:"solana_rpc_url,omitempty"`
 	SolanaPublicKey       *string  `json:"solana_public_key,omitempty"`

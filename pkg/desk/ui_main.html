@@ -230,6 +230,7 @@
     <div class="ai-chips">
       <button class="ai-chip" type="button" data-ai-prompt="Cek koin Solana paling potensial di DexScreener berdasarkan buy/sell 5m, volume 5m & 1h, likuiditas, dan market cap, lalu teruskan yang terbaik ke agent Scout dan Analyst.">🔥 Koin Potensial DexScreener</button>
       <button class="ai-chip" type="button" data-ai-prompt="Cari memecoin Solana dengan tekanan beli 5 menit kuat (buys > sells) dan lonjakan volume 5m namun belum pump berlebih (+80% 1h), infokan ke Scout & Analyst.">⚡ Momentum 5 Menit</button>
+      <button class="ai-chip" type="button" data-ai-prompt="Cek sentimen X (Twitter) 48 jam terakhir untuk kandidat DexScreener & cari memecoin Solana viral organik di X (hindari indikasi rug/farm), lalu teruskan ke Scout & Analyst.">𝕏 Sentimen &amp; Viral X</button>
       <button class="ai-chip" type="button" data-ai-prompt="Seleksi koin likuiditas > $60k dengan rasio buy/sell sehat dan hindari koin yang mulai distribusi. Jadikan ini fokus analisa rutin Analyst.">🛡 Filter Ketat &amp; Aturan Rutin</button>
     </div>
     <textarea id="aiPromptInput" class="ai-input" maxlength="600" placeholder="Tulis perintah ke AI (contoh: cek koin potensial di DexScreener dan infokan ke Scout/Analyst, atau tempel alamat mint Solana)…"></textarea>
@@ -385,11 +386,12 @@
       <div class="tab-panel" id="panel-ai">
         <label class="check-row">
           <input id="sLlmEnabled" type="checkbox">
-          <span><strong>Aktifkan API LLM</strong> untuk analisis risiko 6-agent (OpenAI / xAI / Vercel AI Gateway)</span>
+          <span><strong>Aktifkan API LLM</strong> untuk analisis risiko 6-agent (OpenRouter / xAI Console 2026 / Vercel)</span>
         </label>
         <div class="preset-bar">
           <span class="muted">Aksi cepat AI:</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn sm" type="button" id="presetXaiBtn">𝕏 Preset xAI + X Search</button>
             <button class="btn sm" type="button" id="presetVercelBtn">Preset Vercel Gateway</button>
             <button class="btn sm pri" type="button" id="testLlmBtn">⚡ Tes Koneksi AI</button>
           </div>
@@ -399,7 +401,8 @@
           <div class="field">
             <label for="sProvider">Provider AI</label>
             <select id="sProvider">
-              <option value="openai-compatible">OpenAI-Compatible (xAI / OpenAI / Custom)</option>
+              <option value="openai-compatible">OpenAI-Compatible (OpenRouter / OpenAI / Custom)</option>
+              <option value="xai">xAI Console 2026 (Grok + X Search)</option>
               <option value="vercel">Vercel AI Gateway</option>
             </select>
           </div>
@@ -412,9 +415,13 @@
           </div>
         </div>
         <div class="field-row">
-          <div class="field">
+          <div class="field" id="modelField">
             <label for="sModel">Model (DESK_LLM_MODEL)</label>
             <input id="sModel" class="mono" type="text" placeholder="openai/gpt-4o-mini">
+          </div>
+          <div class="field" id="xaiModelField" style="display:none">
+            <label for="sXaiModel">Model xAI (DESK_XAI_MODEL)</label>
+            <input id="sXaiModel" class="mono" type="text" placeholder="grok-4-1-fast">
           </div>
           <div class="field">
             <label for="sCooldown">Cooldown AI (detik)</label>
@@ -423,8 +430,8 @@
         </div>
         <div class="field" id="baseUrlField">
           <label for="sBaseUrl">Base URL HTTPS (DESK_LLM_BASE_URL)</label>
-          <input id="sBaseUrl" class="mono" type="text" placeholder="https://api.openai.com/v1">
-          <small>Wajib HTTPS. Saat Vercel dipilih, endpoint otomatis dikunci ke <code>https://ai-gateway.vercel.sh/v1</code>.</small>
+          <input id="sBaseUrl" class="mono" type="text" placeholder="https://openrouter.ai/api/v1">
+          <small>Wajib HTTPS. Kredensial OpenRouter/OpenAI disimpan terpisah dari xAI Console &amp; Vercel sehingga bisa gonta-ganti mode kapan saja.</small>
         </div>
         <div class="field" id="llmKeyField">
           <label for="sLlmKey">
@@ -433,7 +440,32 @@
           </label>
           <input id="sLlmKey" class="mono" type="password" placeholder="Kosongkan untuk mempertahankan kunci tersimpan">
           <label class="check-row"><input id="cLlmKey" type="checkbox"><span>Hapus DESK_LLM_API_KEY</span></label>
-          <label class="check-row" id="clearXaiRow" style="display:none"><input id="cXaiKey" type="checkbox"><span>Hapus legacy XAI_API_KEY (tersimpan)</span></label>
+          <label class="check-row" id="clearXaiRow" style="display:none"><input id="cXaiKey" type="checkbox"><span>Hapus XAI_API_KEY (tersimpan)</span></label>
+        </div>
+        <div id="xaiFields" style="display:none">
+          <div class="notice">
+            Mode <strong>xAI Console 2026</strong> memakai endpoint <code>https://api.x.ai/v1/responses</code> dengan tool server-side <code>x_search</code>. Kredensial OpenRouter Anda tetap aman tersimpan di latar belakang.
+          </div>
+          <div class="field">
+            <label for="sXaiKey">
+              <span>xAI Console API Key (XAI_API_KEY — dari console.x.ai)</span>
+              <span class="badge-key empty" id="bXaiKey">Kosong</span>
+            </label>
+            <input id="sXaiKey" class="mono" type="password" placeholder="xai-... (kosongkan untuk mempertahankan kunci tersimpan)">
+            <label class="check-row"><input id="cXaiKeyDirect" type="checkbox"><span>Hapus XAI_API_KEY</span></label>
+          </div>
+          <label class="check-row">
+            <input id="sXaiXSearch" type="checkbox" checked>
+            <span><strong>Aktifkan Live X Search (x_search)</strong> — cek sentimen X (Twitter) 48 jam terakhir &amp; cari koin viral (CA tetap diverifikasi DexScreener + RugCheck)</span>
+          </label>
+          <label class="check-row">
+            <input id="sXaiWebSearch" type="checkbox">
+            <span><strong>Aktifkan Web Search (web_search)</strong> — pencarian web opsional (biaya tambahan di console.x.ai)</span>
+          </label>
+          <div class="field">
+            <label for="sXaiHandles">Filter Akun X Opsional (DESK_XAI_ALLOWED_HANDLES · maks 10 akun, pisahkan koma)</label>
+            <input id="sXaiHandles" class="mono" type="text" placeholder="mis. lookonchain,solana,solanafndn (kosongkan = cari seluruh X)">
+          </div>
         </div>
         <div class="field" id="vercelKeyField" style="display:none">
           <label for="sVercelKey">
@@ -765,7 +797,7 @@
   function renderAICommandSection(st){
     const modelTag = $("#aiCmdModelTag");
     if (st.llm_configured && st.llm_model) {
-      modelTag.textContent = st.llm_model;
+      modelTag.textContent = st.xai_x_search ? (st.llm_model + " · X Search") : st.llm_model;
     } else {
       modelTag.textContent = "Atur API AI di ⚙";
     }
@@ -1062,7 +1094,8 @@
       if (!r.ok || !d.ok) {
         showToast("Tes AI gagal: " + (d.error || ("HTTP " + r.status)), "err");
       } else {
-        showToast(`AI OK (${d.model} · ${d.latency_ms}ms): ${d.reply}`, "ok");
+        const xs = d.x_search_enabled ? " · X Search ON" : "";
+        showToast(`AI OK (${d.model}${xs} · ${d.latency_ms}ms): ${d.reply}`, "ok");
       }
     } catch (_) {
       showToast("Gagal menghubungi endpoint Tes AI.", "err");
@@ -1080,9 +1113,14 @@
     modalMsg.className = "modal-msg" + (kind ? " " + kind : "");
   }
   function syncProviderUI(){
-    const isVercel = $("#sProvider").value === "vercel";
-    $("#baseUrlField").style.display = isVercel ? "none" : "grid";
-    $("#llmKeyField").style.display = isVercel ? "none" : "grid";
+    const prov = $("#sProvider").value;
+    const isVercel = prov === "vercel";
+    const isXai = prov === "xai";
+    $("#modelField").style.display = isXai ? "none" : "grid";
+    $("#xaiModelField").style.display = isXai ? "grid" : "none";
+    $("#baseUrlField").style.display = (isVercel || isXai) ? "none" : "grid";
+    $("#llmKeyField").style.display = (isVercel || isXai) ? "none" : "grid";
+    $("#xaiFields").style.display = isXai ? "grid" : "none";
     $("#vercelKeyField").style.display = isVercel ? "grid" : "none";
   }
   function syncExecUI(){
@@ -1112,6 +1150,17 @@
       $("#sMode").value = "live";
     }
     syncExecUI();
+  };
+
+  $("#presetXaiBtn").onclick = ()=>{
+    $("#sProvider").value = "xai";
+    $("#sLlmEnabled").checked = true;
+    if (!$("#sXaiModel").value.trim()) {
+      $("#sXaiModel").value = "grok-4-1-fast";
+    }
+    $("#sXaiXSearch").checked = true;
+    syncProviderUI();
+    setModalMsg("Preset xAI Console 2026 + X Search dipilih. Isi XAI_API_KEY dari console.x.ai lalu klik Simpan.", "ok");
   };
 
   $("#presetVercelBtn").onclick = ()=>{
@@ -1147,7 +1196,8 @@
       if (r.status === 401) { location.reload(); return; }
       const d = await r.json().catch(()=>({}));
       if (r.ok && d.ok) {
-        box.textContent = `OK (${d.latency_ms}ms) · ${d.provider} / ${d.model} · balasan: "${d.reply}"`;
+        const xs = d.x_search_enabled ? " · X Search ON" : "";
+        box.textContent = `OK (${d.latency_ms}ms) · ${d.provider} / ${d.model}${xs} · balasan: "${d.reply}"`;
       } else {
         box.textContent = `GAGAL (${d.latency_ms||0}ms): ${d.error || ("HTTP " + r.status)} (simpan pengaturan terlebih dahulu jika baru diubah)`;
       }
@@ -1212,18 +1262,25 @@
       box.className = "notice " + (s.live_armed ? "ok" : (s.execution_mode === "live" ? "err" : ""));
 
       $("#sLlmEnabled").checked = !!s.llm_enabled;
-      $("#sProvider").value = s.llm_provider === "vercel" ? "vercel" : "openai-compatible";
+      $("#sProvider").value = (s.llm_provider === "vercel" || s.llm_provider === "xai") ? s.llm_provider : "openai-compatible";
       $("#sLlmGate").value = s.llm_gate === "veto" ? "veto" : "advisory";
       $("#sBaseUrl").value = s.llm_provider === "vercel" ? "" : (s.llm_base_url || "https://api.x.ai/v1");
       $("#sModel").value = s.llm_model || "";
+      $("#sXaiModel").value = s.xai_model || "grok-4-1-fast";
+      $("#sXaiXSearch").checked = s.xai_x_search !== false;
+      $("#sXaiWebSearch").checked = !!s.xai_web_search;
+      $("#sXaiHandles").value = s.xai_allowed_handles || "";
       $("#sCooldown").value = s.llm_cooldown_sec ?? 300;
       $("#sLlmKey").value = "";
       $("#cLlmKey").checked = false;
+      $("#sXaiKey").value = "";
+      $("#cXaiKeyDirect").checked = false;
       $("#sVercelKey").value = "";
       $("#cVercelKey").checked = false;
       $("#cXaiKey").checked = false;
       $("#clearXaiRow").style.display = s.has_xai_api_key ? "flex" : "none";
       setKeyBadge("#bLlmKey", !!s.has_llm_api_key);
+      setKeyBadge("#bXaiKey", !!s.has_xai_api_key);
       setKeyBadge("#bVercelKey", !!s.has_ai_gateway_key);
       $("#sRpcUrl").value = s.solana_rpc_url || "";
       $("#sPubKey").value = s.solana_public_key || "";
@@ -1280,12 +1337,17 @@
       llm_gate: $("#sLlmGate").value,
       llm_base_url: $("#sBaseUrl").value.trim(),
       llm_model: $("#sModel").value.trim(),
+      xai_model: $("#sXaiModel").value.trim(),
+      xai_x_search: $("#sXaiXSearch").checked,
+      xai_web_search: $("#sXaiWebSearch").checked,
+      xai_allowed_handles: $("#sXaiHandles").value.trim(),
       llm_cooldown_sec: Number($("#sCooldown").value),
       llm_api_key: $("#sLlmKey").value.trim(),
       clear_llm_api_key: $("#cLlmKey").checked,
       ai_gateway_api_key: $("#sVercelKey").value.trim(),
       clear_ai_gateway_key: $("#cVercelKey").checked,
-      clear_xai_api_key: $("#cXaiKey").checked,
+      xai_api_key: $("#sXaiKey").value.trim(),
+      clear_xai_api_key: $("#cXaiKey").checked || $("#cXaiKeyDirect").checked,
       solana_rpc_url: $("#sRpcUrl").value.trim(),
       solana_public_key: $("#sPubKey").value.trim(),
       solana_private_key: $("#sPrivKey").value.trim(),

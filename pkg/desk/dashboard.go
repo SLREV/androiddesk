@@ -520,6 +520,16 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 func (s *Server) buildSettingsSnapshot() SettingsSnapshot {
 	cfg := s.crew.ConfigSnapshot()
 	armed, liveStatus := cfg.IsLiveExecutionArmed()
+	uiBaseURL := cfg.LLMBaseURL
+	uiModel := cfg.LLMModel
+	if cfg.LLMProvider == "xai" {
+		if cfg.DirectLLMBaseURL != "" {
+			uiBaseURL = cfg.DirectLLMBaseURL
+		}
+		if cfg.DirectLLMModel != "" {
+			uiModel = cfg.DirectLLMModel
+		}
+	}
 	return SettingsSnapshot{
 		Mode:                cfg.Mode,
 		ExecutionMode:       cfg.ExecutionMode,
@@ -529,8 +539,12 @@ func (s *Server) buildSettingsSnapshot() SettingsSnapshot {
 		LLMEnabled:          cfg.LLMEnabled,
 		LLMProvider:         cfg.LLMProvider,
 		LLMGate:             cfg.LLMGate,
-		LLMBaseURL:          cfg.LLMBaseURL,
-		LLMModel:            cfg.LLMModel,
+		LLMBaseURL:          uiBaseURL,
+		LLMModel:            uiModel,
+		XAIModel:            cfg.XAIModel,
+		XAIXSearch:          cfg.XAIXSearch,
+		XAIWebSearch:        cfg.XAIWebSearch,
+		XAIAllowedHandles:   cfg.XAIAllowedHandles,
 		LLMCooldownSec:      cfg.GrokCooldownSec,
 		HasLLMAPIKey:        cfg.DirectLLMAPIKey != "",
 		HasAIGatewayKey:     cfg.AIGatewayAPIKey != "",
@@ -572,6 +586,8 @@ func (s *Server) handleLLMTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply, provider, model, latencyMs, err := s.crew.TestLLMConnectionContext(r.Context())
+	cfgSnap := s.crew.ConfigSnapshot()
+	xSearchOn := cfgSnap.LLMProvider == "xai" && cfgSnap.XAIXSearch
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
 		status := http.StatusBadGateway
@@ -580,20 +596,22 @@ func (s *Server) handleLLMTest(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":         false,
-			"error":      err.Error(),
-			"provider":   provider,
-			"model":      model,
-			"latency_ms": latencyMs,
+			"ok":               false,
+			"error":            err.Error(),
+			"provider":         provider,
+			"model":            model,
+			"latency_ms":       latencyMs,
+			"x_search_enabled": xSearchOn,
 		})
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok":         true,
-		"reply":      reply,
-		"provider":   provider,
-		"model":      model,
-		"latency_ms": latencyMs,
+		"ok":               true,
+		"reply":            reply,
+		"provider":         provider,
+		"model":            model,
+		"latency_ms":       latencyMs,
+		"x_search_enabled": xSearchOn,
 	})
 }
 
@@ -744,14 +762,14 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		provider := cur.LLMProvider
 		if strings.TrimSpace(req.LLMProvider) != "" {
 			provider = strings.ToLower(strings.TrimSpace(req.LLMProvider))
-			if provider != "openai-compatible" && provider != "vercel" {
-				writeJSONError(w, http.StatusBadRequest, "Provider AI harus openai-compatible atau vercel")
+			if provider != "openai-compatible" && provider != "xai" && provider != "vercel" {
+				writeJSONError(w, http.StatusBadRequest, "Provider AI harus openai-compatible, xai, atau vercel")
 				return
 			}
 			updates["DESK_LLM_PROVIDER"] = provider
 		}
 
-		if provider != "vercel" {
+		if provider == "openai-compatible" {
 			baseURL := strings.TrimSpace(req.LLMBaseURL)
 			if baseURL != "" {
 				if _, err := ValidateHTTPSURL(baseURL); err != nil {
@@ -761,12 +779,52 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 				updates["DESK_LLM_BASE_URL"] = baseURL
 			}
 		}
-		if model := strings.TrimSpace(req.LLMModel); model != "" {
-			if strings.ContainsAny(model, "\r\n\x00") {
-				writeJSONError(w, http.StatusBadRequest, "DESK_LLM_MODEL tidak valid")
+		if provider != "xai" {
+			if model := strings.TrimSpace(req.LLMModel); model != "" {
+				if strings.ContainsAny(model, "\r\n\x00") {
+					writeJSONError(w, http.StatusBadRequest, "DESK_LLM_MODEL tidak valid")
+					return
+				}
+				updates["DESK_LLM_MODEL"] = model
+			}
+		}
+		if xaiModel := strings.TrimSpace(req.XAIModel); xaiModel != "" {
+			if strings.ContainsAny(xaiModel, "\r\n\x00") {
+				writeJSONError(w, http.StatusBadRequest, "DESK_XAI_MODEL tidak valid")
 				return
 			}
-			updates["DESK_LLM_MODEL"] = model
+			updates["DESK_XAI_MODEL"] = xaiModel
+		}
+		if req.XAIXSearch != nil {
+			if *req.XAIXSearch {
+				updates["DESK_XAI_X_SEARCH"] = "true"
+			} else {
+				updates["DESK_XAI_X_SEARCH"] = "false"
+			}
+		}
+		if req.XAIWebSearch != nil {
+			if *req.XAIWebSearch {
+				updates["DESK_XAI_WEB_SEARCH"] = "true"
+			} else {
+				updates["DESK_XAI_WEB_SEARCH"] = "false"
+			}
+		}
+		if req.XAIAllowedHandles != nil {
+			rawHandles := strings.TrimSpace(*req.XAIAllowedHandles)
+			if rawHandles == "" {
+				removals = append(removals, "DESK_XAI_ALLOWED_HANDLES")
+			} else {
+				if strings.ContainsAny(rawHandles, "\r\n\x00") {
+					writeJSONError(w, http.StatusBadRequest, "DESK_XAI_ALLOWED_HANDLES tidak valid")
+					return
+				}
+				handles := parseXAIAllowedHandles(rawHandles)
+				if len(handles) == 0 {
+					writeJSONError(w, http.StatusBadRequest, "DESK_XAI_ALLOWED_HANDLES berisi handle X tidak valid (gunakan huruf/angka/underscore, maks 10 akun)")
+					return
+				}
+				updates["DESK_XAI_ALLOWED_HANDLES"] = strings.Join(handles, ",")
+			}
 		}
 
 		// Secret fields: keep existing unless explicitly cleared or replaced.
@@ -782,6 +840,8 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.ClearXAIAPIKey {
 			removals = append(removals, "XAI_API_KEY")
+		} else if k := strings.TrimSpace(req.XAIAPIKey); k != "" {
+			updates["XAI_API_KEY"] = k
 		}
 
 		if req.SolanaRPCURL != nil {
@@ -1090,6 +1150,7 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 		"llm_gate":             cfg.LLMGate,
 		"llm_provider":         cfg.LLMProvider,
 		"llm_model":            cfg.LLMModel,
+		"xai_x_search":         cfg.LLMProvider == "xai" && cfg.XAIXSearch,
 		"rpc_configured":       rpcConfigured,
 		"wallet_pubkey":        walletPub,
 		"has_signer":           hasSigner,

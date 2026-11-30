@@ -59,7 +59,9 @@ const (
 	SolMint                  = "So11111111111111111111111111111111111111112"
 	UsdcMint                 = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 	UsdtMint                 = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
-	VercelGatewayBaseURL = "https://ai-gateway.vercel.sh/v1"
+	VercelGatewayBaseURL     = "https://ai-gateway.vercel.sh/v1"
+	XAIBaseURL               = "https://api.x.ai/v1"
+	DefaultXAIModel          = "grok-4-1-fast"
 )
 
 // TrailLevel defines a (peak_gain_pct, stop_floor_pct) trailing stop tier.
@@ -95,6 +97,12 @@ type Config struct {
 	LLMBaseURL          string
 	LLMModel            string
 	LLMAPIKey           string
+	DirectLLMBaseURL    string
+	DirectLLMModel      string
+	XAIModel            string
+	XAIXSearch          bool
+	XAIWebSearch        bool
+	XAIAllowedHandles   string
 	LLMEnabled          bool
 	Bind                string
 	Port                int
@@ -452,15 +460,22 @@ func LoadConfig(envPath string) *Config {
 		execMode = "paper"
 	}
 
-	// The Vercel preset has a fixed endpoint and a separate credential. This
-	// prevents a leftover xAI key or custom base URL from being reused there.
+	// Vercel and xAI 2026 presets each have a fixed endpoint and separate credential.
+	// This prevents keys or custom base URLs from leaking across providers.
 	provider := strings.ToLower(getEnv("DESK_LLM_PROVIDER", "openai-compatible"))
 	directLLMKey := cleanAPIKey(lookup("DESK_LLM_API_KEY"))
 	xaiKey := cleanAPIKey(lookup("XAI_API_KEY"))
 	aiGatewayKey := cleanAPIKey(lookup("AI_GATEWAY_API_KEY"))
 
-	llmBaseURL := getEnv("DESK_LLM_BASE_URL", "https://api.x.ai/v1")
-	llmModel := getEnv("DESK_LLM_MODEL", getEnv("DESK_GROK_MODEL", "grok-4.7"))
+	xaiModel := getEnv("DESK_XAI_MODEL", DefaultXAIModel)
+	xaiXSearch := !strings.EqualFold(getEnv("DESK_XAI_X_SEARCH", "true"), "false")
+	xaiWebSearch := strings.EqualFold(getEnv("DESK_XAI_WEB_SEARCH", "false"), "true")
+	xaiAllowedHandles := strings.TrimSpace(lookup("DESK_XAI_ALLOWED_HANDLES"))
+
+	directLLMBaseURL := getEnv("DESK_LLM_BASE_URL", XAIBaseURL)
+	directLLMModel := getEnv("DESK_LLM_MODEL", getEnv("DESK_GROK_MODEL", "grok-4.7"))
+	llmBaseURL := directLLMBaseURL
+	llmModel := directLLMModel
 	llmAPIKey := directLLMKey
 	if llmAPIKey == "" {
 		llmAPIKey = xaiKey
@@ -470,6 +485,10 @@ func LoadConfig(envPath string) *Config {
 		llmBaseURL = VercelGatewayBaseURL
 		llmModel = getEnv("DESK_LLM_MODEL", "openai/gpt-4o-mini")
 		llmAPIKey = aiGatewayKey
+	case "xai":
+		llmBaseURL = XAIBaseURL
+		llmModel = xaiModel
+		llmAPIKey = xaiKey
 	case "openai-compatible":
 		// Keep the existing custom endpoint and xAI fallback behavior.
 	default:
@@ -548,7 +567,7 @@ func LoadConfig(envPath string) *Config {
 	} else if maxChange1hPct > MaxAllowedChange1hPct {
 		maxChange1hPct = MaxAllowedChange1hPct
 	}
-	allowSafeToken2022 := strings.EqualFold(strings.TrimSpace(os.Getenv("DESK_ALLOW_SAFE_TOKEN2022")), "true")
+	allowSafeToken2022 := strings.EqualFold(getEnv("DESK_ALLOW_SAFE_TOKEN2022", "false"), "true")
 
 	llmGate := strings.ToLower(strings.TrimSpace(getEnv("DESK_LLM_GATE", "advisory")))
 	if llmGate != "veto" {
@@ -589,6 +608,12 @@ func LoadConfig(envPath string) *Config {
 		LLMBaseURL:          llmBaseURL,
 		LLMModel:            llmModel,
 		LLMAPIKey:           llmAPIKey,
+		DirectLLMBaseURL:    directLLMBaseURL,
+		DirectLLMModel:      directLLMModel,
+		XAIModel:            xaiModel,
+		XAIXSearch:          xaiXSearch,
+		XAIWebSearch:        xaiWebSearch,
+		XAIAllowedHandles:   xaiAllowedHandles,
 		Bind:                getEnv("DESK_BIND", "127.0.0.1"),
 		Port:                port,
 		Mode:                strings.ToLower(getEnv("DESK_MODE", "demo")),
