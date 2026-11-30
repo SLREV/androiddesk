@@ -12,18 +12,33 @@ import (
 	"testing"
 )
 
+func clearXAIAndLLMEnv(t *testing.T) {
+	t.Helper()
+	keys := []string{
+		"DESK_LLM_PROVIDER",
+		"DESK_LLM_ENABLED",
+		"DESK_LLM_BASE_URL",
+		"DESK_LLM_MODEL",
+		"DESK_LLM_API_KEY",
+		"AI_GATEWAY_API_KEY",
+		"XAI_API_KEY",
+		"DESK_GROK_MODEL",
+		"DESK_XAI_MODEL",
+		"DESK_XAI_X_SEARCH",
+		"DESK_XAI_WEB_SEARCH",
+		"DESK_XAI_ALLOWED_HANDLES",
+		"DESK_ALLOW_SAFE_TOKEN2022",
+	}
+	for _, key := range keys {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestXAIConfigIsolationAndDualModeSwitch(t *testing.T) {
-	t.Setenv("DESK_LLM_PROVIDER", "")
-	t.Setenv("DESK_LLM_BASE_URL", "")
-	t.Setenv("DESK_LLM_MODEL", "")
-	t.Setenv("DESK_LLM_API_KEY", "")
-	t.Setenv("AI_GATEWAY_API_KEY", "")
-	t.Setenv("XAI_API_KEY", "")
-	t.Setenv("DESK_XAI_MODEL", "")
-	t.Setenv("DESK_XAI_X_SEARCH", "")
-	t.Setenv("DESK_XAI_WEB_SEARCH", "")
-	t.Setenv("DESK_XAI_ALLOWED_HANDLES", "")
-	t.Setenv("DESK_ALLOW_SAFE_TOKEN2022", "")
+	clearXAIAndLLMEnv(t)
 
 	envPath := filepath.Join(t.TempDir(), ".env")
 	raw := strings.Join([]string{
@@ -305,12 +320,7 @@ func TestAICommandXAIXSearchVerifiesNewMintsAndDropsHallucinations(t *testing.T)
 }
 
 func TestDashboardSettingsXAIAndOpenRouterSwitch(t *testing.T) {
-	t.Setenv("DESK_LLM_PROVIDER", "")
-	t.Setenv("DESK_LLM_BASE_URL", "")
-	t.Setenv("DESK_LLM_MODEL", "")
-	t.Setenv("DESK_LLM_API_KEY", "")
-	t.Setenv("XAI_API_KEY", "")
-	t.Setenv("DESK_XAI_MODEL", "")
+	clearXAIAndLLMEnv(t)
 
 	dir := t.TempDir()
 	envPath := filepath.Join(dir, ".env")
