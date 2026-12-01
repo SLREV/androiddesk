@@ -17,7 +17,7 @@ Android app + local Go 6-agent Solana trading desk (**Scout → Filter → Analy
    - Valid Ed25519 `SOLANA_PRIVATE_KEY`
    - `DESK_MAX_LIVE_TRADE_USD > 0` and `DESK_MIN_SOL_FOR_GAS >= 0.005`
    Before signing, every Solana Legacy or Versioned (v0) transaction is parsed and verified in pure Go (`pkg/desk/solana_tx.go`): fee payer must match the wallet pubkey, top-level programs must be on the strict allowlist (including a mandatory Jupiter v6 instruction), cumulative `SystemProgram` SOL outflow must stay within `lamports + 0.05 SOL` rent buffer, non-allowlisted System opcodes and SPL `SetAuthority` are rejected, preflight `simulateTransaction` must succeed, and `getSignatureStatuses` + SPL token balance reconciliation confirm the fill.
-5. **Risk**: Continuously monitors open positions with hard stop (`-6%`), tiered trailing stop, max hold (`4h`), automated on-chain **Take-Half** at `+100%`, automated on-chain exit, manual close (`POST /api/control` `close_position`), and `-15%` daily circuit breaker (`STOP`). Unconfirmed live sells keep positions open for retry rather than dropping real balances.
+5. **Risk**: Continuously monitors open positions with hard stop (`-6%`), tiered trailing stop, max hold (`4h`), automated on-chain **Take-Half** at `+100%`, automated on-chain exit, manual close (`POST /api/control` `close_position`), automatic **ghost-position reconciliation** (`DESK_GHOST_RECONCILE_SEC`) and manual release (`force_close_position`) for positions whose token was sold outside the bot, and `-15%` daily circuit breaker (`STOP`). Unconfirmed live sells keep positions open for retry rather than dropping real balances.
 6. **Logger**: Persists atomic `state.json` and rotated `desk_log.jsonl` audit trails and broadcasts real-time SSE updates.
 
 ## Build APK
@@ -38,6 +38,16 @@ Tap the gear icon (**⚙**) in the Android top bar or Web Dashboard header to ma
 - **API LLM**: Supports OpenAI, xAI, custom HTTPS OpenAI-compatible endpoints, and the **Vercel AI Gateway** preset (`https://ai-gateway.vercel.sh/v1`), with an instant **Tes Koneksi AI** (`POST /api/llm/test`) button.
 - **Wallet & RPC**: Checks live SOL balance, signer readiness, and exact 6-lock status via **Cek Saldo & Status Wallet** (`GET /api/wallet`).
 - **Security**: API keys and `SOLANA_PRIVATE_KEY` are never returned to the browser, stored in app-private storage with Android cloud/D2D backups disabled, protected by `FLAG_SECURE`, CSRF/Origin checks, rate-limited auth, and `127.0.0.1`-only cleartext network policy.
+
+## Ghost Positions (Token Dijual di Luar Bot)
+
+Open positions live in the bot's own ledger (`data/state.json`), so selling a token manually from Phantom (or any other wallet/terminal) is invisible to the bot. Until it is reconciled, that position keeps occupying a slot of `DESK_MAX_OPEN_POSITIONS` and every automated exit fails with `saldo token 0 atau gagal baca SPL balance`, blocking new entries with `Slot penuh (n/m posisi terbuka)`.
+
+Three independent safety nets fix this:
+
+1. **Automatic reconcile** (`pkg/desk/agents.go`): every `DESK_GHOST_RECONCILE_SEC` seconds (default `60`, `0` disables) each live position older than 90s is re-checked on-chain via `getTokenAccountsByOwner`. **Two consecutive zero readings** are required, so a flaky or partial RPC response can never drop a funded position; the second confirmation closes it as `external_close` (PnL recorded as an estimate from the last known price) and frees the slot immediately. RPC errors fail open — the streak is kept and nothing is released unless the node explicitly reports `0`.
+2. **Manual release**: every `LIVE` row in the dashboard has a **Lepas** button → `POST /api/control {"action":"force_close_position","position_id":"POS-0001"}`. No swap is sent; the server re-verifies the on-chain balance and answers `409` when the token is still held (use **Close** instead, which sells via Jupiter).
+3. **Forced reset**: `POST /api/reset` with body `{"force":true}` resets state even with live positions present, but only when every live position verifies as zero-balance (`409` otherwise).
 
 ## Foreground Service & Limitations
 
