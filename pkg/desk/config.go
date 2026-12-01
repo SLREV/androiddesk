@@ -645,11 +645,8 @@ func LoadConfig(envPath string) *Config {
 	} else if trailGivebackPct > MaxTrailGivebackPct {
 		trailGivebackPct = MaxTrailGivebackPct
 	}
-	if trailGivebackPct >= trailArmPct {
-		trailGivebackPct = round2(trailArmPct - 1)
-		if trailGivebackPct < MinTrailGivebackPct {
-			trailGivebackPct = MinTrailGivebackPct
-		}
+	if trailGivebackPct > trailArmPct {
+		trailGivebackPct = trailArmPct
 	}
 
 	allowSafeToken2022 := strings.EqualFold(getEnv("DESK_ALLOW_SAFE_TOKEN2022", "false"), "true")

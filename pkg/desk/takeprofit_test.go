@@ -57,7 +57,8 @@ func TestStopFloorRatchet(t *testing.T) {
 		want      float64
 	}{
 		{"below arm keeps hard stop", 9, StopPct, StopPct},
-		{"arm hits breakeven lock", 10, StopPct, BreakevenLockPct},
+		{"arm reaches breakeven", 10, StopPct, 0},
+		{"peak 12 -> +2", 12, StopPct, 2},
 		{"peak 25", 25, StopPct, 15},
 		{"peak 40 -> floor 30", 40, StopPct, 30},
 		{"peak 80 -> floor 70", 80, StopPct, 70},
@@ -69,6 +70,16 @@ func TestStopFloorRatchet(t *testing.T) {
 		if got := tuning.stopFloor(tc.peak, tc.prevFloor); got != tc.want {
 			t.Fatalf("%s: stopFloor(peak=%v, prev=%v) = %v, want %v", tc.name, tc.peak, tc.prevFloor, got, tc.want)
 		}
+	}
+
+	// Wide giveback (14pp) makes the breakeven lock kick in between +15% and +16% peaks.
+	wide := tuning
+	wide.givebackPct = 14
+	if got := wide.stopFloor(15, StopPct); got != BreakevenLockPct {
+		t.Fatalf("breakeven lock: stopFloor(peak=15, prev=%v) = %v, want %v", StopPct, got, BreakevenLockPct)
+	}
+	if got := wide.stopFloor(20, StopPct); got != 6 {
+		t.Fatalf("wide giveback: stopFloor(peak=20) = %v, want 6", got)
 	}
 }
 
@@ -234,8 +245,8 @@ func TestConfigTakeProfitAndTrailingDefaults(t *testing.T) {
 	if cfg.TakeProfit2Pct <= cfg.TakeProfitPct {
 		t.Fatalf("TP2 (%v) must stay above TP1 (%v)", cfg.TakeProfit2Pct, cfg.TakeProfitPct)
 	}
-	if cfg.TrailGivebackPct >= cfg.TrailArmPct {
-		t.Fatalf("giveback (%v) must stay below arm (%v)", cfg.TrailGivebackPct, cfg.TrailArmPct)
+	if cfg.TrailGivebackPct > cfg.TrailArmPct {
+		t.Fatalf("giveback (%v) must not exceed arm (%v)", cfg.TrailGivebackPct, cfg.TrailArmPct)
 	}
 }
 

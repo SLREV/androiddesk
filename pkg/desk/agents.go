@@ -2580,9 +2580,12 @@ func (c *Crew) exitTuningLocked() exitTuning {
 	if isFinite(cfg.TakeProfitFrac) && cfg.TakeProfitFrac >= MinTakeProfitFrac && cfg.TakeProfitFrac <= MaxTakeProfitFrac {
 		t.tp1Frac = cfg.TakeProfitFrac
 	}
-	if isFinite(cfg.TakeProfit2Pct) && cfg.TakeProfit2Pct > t.tp1Pct && cfg.TakeProfit2Pct <= MaxTakeProfitPct {
+	switch {
+	case isFinite(cfg.TakeProfit2Pct) && cfg.TakeProfit2Pct > t.tp1Pct && cfg.TakeProfit2Pct <= MaxTakeProfitPct:
 		t.tp2Pct = cfg.TakeProfit2Pct
-	} else {
+	case DefaultTakeProfit2Pct > t.tp1Pct:
+		t.tp2Pct = DefaultTakeProfit2Pct
+	default:
 		t.tp2Pct = t.tp1Pct * 2
 	}
 	if isFinite(cfg.TrailArmPct) && cfg.TrailArmPct >= MinTrailArmPct && cfg.TrailArmPct <= MaxTrailArmPct {
@@ -2591,11 +2594,8 @@ func (c *Crew) exitTuningLocked() exitTuning {
 	if isFinite(cfg.TrailGivebackPct) && cfg.TrailGivebackPct >= MinTrailGivebackPct && cfg.TrailGivebackPct <= MaxTrailGivebackPct {
 		t.givebackPct = cfg.TrailGivebackPct
 	}
-	if t.givebackPct >= t.armPct {
-		t.givebackPct = round2(t.armPct - 1)
-		if t.givebackPct < MinTrailGivebackPct {
-			t.givebackPct = MinTrailGivebackPct
-		}
+	if t.givebackPct > t.armPct {
+		t.givebackPct = t.armPct
 	}
 	return t
 }
