@@ -31,9 +31,27 @@ const (
 	DefaultGhostReconcileSec = 60
 	MinGhostReconcileSec     = 0 // 0 disables the reconcile pass
 	MaxGhostReconcileSec     = 3600
-	StopPct                 = -6.0
-	TakeHalfAtPct        = 100.0
-	MaxHoldHours         = 4.0
+	StopPct     = -6.0
+	MaxHoldHours = 4.0
+
+	// Take-profit ladder: sell a fraction of the position at the first target, then let the rest
+	// run until the second target or the trailing floor.
+	DefaultTakeProfitPct    = 30.0
+	MinTakeProfitPct        = 10.0
+	MaxTakeProfitPct        = 1000.0
+	DefaultTakeProfitFrac   = 0.5
+	MinTakeProfitFrac       = 0.1
+	MaxTakeProfitFrac       = 1.0
+	DefaultTakeProfit2Pct   = 100.0
+	// Continuous trailing ratchet: floor = peak - giveback, armed once peak >= arm, never lowering.
+	DefaultTrailArmPct      = 10.0
+	MinTrailArmPct          = 5.0
+	MaxTrailArmPct          = 200.0
+	DefaultTrailGivebackPct = 10.0
+	MinTrailGivebackPct     = 3.0
+	MaxTrailGivebackPct     = 50.0
+	BreakevenLockArmPct     = 15.0
+	BreakevenLockPct        = 2.0
 	DayStopPct           = -15.0
 	MinAnalystScore      = 70
 	DefaultIntervalSec   = 8.0
@@ -86,19 +104,6 @@ const (
 	DefaultXAIModel          = "grok-4-1-fast"
 )
 
-// TrailLevel defines a (peak_gain_pct, stop_floor_pct) trailing stop tier.
-type TrailLevel struct {
-	PeakPct  float64
-	FloorPct float64
-}
-
-var TrailLevels = []TrailLevel{
-	{PeakPct: 120.0, FloorPct: 80.0},
-	{PeakPct: 60.0, FloorPct: 35.0},
-	{PeakPct: 25.0, FloorPct: 12.0},
-	{PeakPct: 12.0, FloorPct: 0.0},
-}
-
 // Config holds runtime settings loaded from external .env and environment variables.
 type Config struct {
 	DataDir             string
@@ -146,6 +151,11 @@ type Config struct {
 	MaxTop10Pct         float64
 	MinLPLockedPct      float64
 	MaxChange1hPct      float64
+	TakeProfitPct       float64
+	TakeProfitFrac      float64
+	TakeProfit2Pct      float64
+	TrailArmPct         float64
+	TrailGivebackPct    float64
 	AllowSafeToken2022  bool
 	TrenchesEnabled     bool
 	TrenchesMaxAgeMin   float64
@@ -606,6 +616,39 @@ func LoadConfig(envPath string) *Config {
 	} else if maxChange1hPct > MaxAllowedChange1hPct {
 		maxChange1hPct = MaxAllowedChange1hPct
 	}
+	takeProfitPct := getEnvFloat("DESK_TAKE_PROFIT_PCT", DefaultTakeProfitPct)
+	if !isFinite(takeProfitPct) || takeProfitPct < MinTakeProfitPct {
+		takeProfitPct = DefaultTakeProfitPct
+	} else if takeProfitPct > MaxTakeProfitPct {
+		takeProfitPct = MaxTakeProfitPct
+	}
+	takeProfitFrac := getEnvFloat("DESK_TAKE_PROFIT_FRAC", DefaultTakeProfitFrac)
+	if !isFinite(takeProfitFrac) || takeProfitFrac < MinTakeProfitFrac || takeProfitFrac > MaxTakeProfitFrac {
+		takeProfitFrac = DefaultTakeProfitFrac
+	}
+	takeProfit2Pct := getEnvFloat("DESK_TAKE_PROFIT2_PCT", DefaultTakeProfit2Pct)
+	if !isFinite(takeProfit2Pct) || takeProfit2Pct > MaxTakeProfitPct {
+		takeProfit2Pct = DefaultTakeProfit2Pct
+	}
+	if takeProfit2Pct <= takeProfitPct {
+		takeProfit2Pct = round2(takeProfitPct * 2)
+	}
+	trailArmPct := getEnvFloat("DESK_TRAIL_ARM_PCT", DefaultTrailArmPct)
+	if !isFinite(trailArmPct) || trailArmPct < MinTrailArmPct {
+		trailArmPct = DefaultTrailArmPct
+	} else if trailArmPct > MaxTrailArmPct {
+		trailArmPct = MaxTrailArmPct
+	}
+	trailGivebackPct := getEnvFloat("DESK_TRAIL_GIVEBACK_PCT", DefaultTrailGivebackPct)
+	if !isFinite(trailGivebackPct) || trailGivebackPct < MinTrailGivebackPct {
+		trailGivebackPct = DefaultTrailGivebackPct
+	} else if trailGivebackPct > MaxTrailGivebackPct {
+		trailGivebackPct = MaxTrailGivebackPct
+	}
+	if trailGivebackPct > trailArmPct {
+		trailGivebackPct = trailArmPct
+	}
+
 	allowSafeToken2022 := strings.EqualFold(getEnv("DESK_ALLOW_SAFE_TOKEN2022", "false"), "true")
 	trenchesEnabled := strings.EqualFold(getEnv("DESK_TRENCHES_ENABLED", "false"), "true")
 	trenchesMaxAgeMin := getEnvFloat("DESK_TRENCHES_MAX_AGE_MIN", DefaultTrenchesMaxAgeMin)
@@ -692,6 +735,11 @@ func LoadConfig(envPath string) *Config {
 		MaxTop10Pct:         maxTop10Pct,
 		MinLPLockedPct:      minLPLockedPct,
 		MaxChange1hPct:      maxChange1hPct,
+		TakeProfitPct:       takeProfitPct,
+		TakeProfitFrac:      takeProfitFrac,
+		TakeProfit2Pct:      takeProfit2Pct,
+		TrailArmPct:         trailArmPct,
+		TrailGivebackPct:    trailGivebackPct,
 		AllowSafeToken2022:  allowSafeToken2022,
 		TrenchesEnabled:     trenchesEnabled,
 		TrenchesMaxAgeMin:   trenchesMaxAgeMin,

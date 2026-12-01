@@ -613,6 +613,11 @@ func (s *Server) buildSettingsSnapshot() SettingsSnapshot {
 		MaxTop10Pct:         cfg.MaxTop10Pct,
 		MinLPLockedPct:      cfg.MinLPLockedPct,
 		MaxChange1hPct:      cfg.MaxChange1hPct,
+		TakeProfitPct:       cfg.TakeProfitPct,
+		TakeProfitFracPct:   round2(cfg.TakeProfitFrac * 100),
+		TakeProfit2Pct:      cfg.TakeProfit2Pct,
+		TrailArmPct:         cfg.TrailArmPct,
+		TrailGivebackPct:    cfg.TrailGivebackPct,
 		AllowSafeToken2022:  cfg.AllowSafeToken2022,
 		TrenchesEnabled:     cfg.TrenchesEnabled,
 		TrenchesMaxAgeMin:   cfg.TrenchesMaxAgeMin,
@@ -1030,6 +1035,46 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			updates["DESK_MIN_LP_LOCKED_PCT"] = strconv.FormatFloat(v, 'f', -1, 64)
 		}
+		if req.TakeProfitPct != nil {
+			v := *req.TakeProfitPct
+			if !isFinite(v) || v < MinTakeProfitPct || v > MaxTakeProfitPct {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("DESK_TAKE_PROFIT_PCT harus antara %.0f dan %.0f", MinTakeProfitPct, MaxTakeProfitPct))
+				return
+			}
+			updates["DESK_TAKE_PROFIT_PCT"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		if req.TakeProfitFracPct != nil {
+			v := *req.TakeProfitFracPct
+			if !isFinite(v) || v < MinTakeProfitFrac*100 || v > MaxTakeProfitFrac*100 {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Porsi TP1 harus antara %.0f%% dan %.0f%%", MinTakeProfitFrac*100, MaxTakeProfitFrac*100))
+				return
+			}
+			updates["DESK_TAKE_PROFIT_FRAC"] = strconv.FormatFloat(round2(v/100), 'f', -1, 64)
+		}
+		if req.TakeProfit2Pct != nil {
+			v := *req.TakeProfit2Pct
+			if !isFinite(v) || v < MinTakeProfitPct || v > MaxTakeProfitPct {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("DESK_TAKE_PROFIT2_PCT harus antara %.0f dan %.0f", MinTakeProfitPct, MaxTakeProfitPct))
+				return
+			}
+			updates["DESK_TAKE_PROFIT2_PCT"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		if req.TrailArmPct != nil {
+			v := *req.TrailArmPct
+			if !isFinite(v) || v < MinTrailArmPct || v > MaxTrailArmPct {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Trailing arm harus antara %.0f%% dan %.0f%%", MinTrailArmPct, MaxTrailArmPct))
+				return
+			}
+			updates["DESK_TRAIL_ARM_PCT"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		if req.TrailGivebackPct != nil {
+			v := *req.TrailGivebackPct
+			if !isFinite(v) || v < MinTrailGivebackPct || v > MaxTrailGivebackPct {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Trailing giveback harus antara %.0f%% dan %.0f%%", MinTrailGivebackPct, MaxTrailGivebackPct))
+				return
+			}
+			updates["DESK_TRAIL_GIVEBACK_PCT"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
 		if req.MaxChange1hPct != nil {
 			v := *req.MaxChange1hPct
 			if !isFinite(v) || v < MinAllowedChange1hPct || v > MaxAllowedChange1hPct {
@@ -1090,6 +1135,14 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 }
 
 // buildUIState maps DeskState to the JSON schema consumed by ui_main.html.
+// positionPeakPct returns the peak gain of a position in percent (0 when entry price is unset).
+func positionPeakPct(p Position) float64 {
+	if !isFinite(p.EntryPrice) || p.EntryPrice <= 0 || !isFinite(p.PeakPrice) {
+		return 0
+	}
+	return round2((p.PeakPrice - p.EntryPrice) / p.EntryPrice * 100.0)
+}
+
 func (s *Server) buildUIState(st DeskState) map[string]any {
 	cfg := s.crew.ConfigSnapshot()
 	pnlUSD := round2(st.EquityUSD - st.EquityStartUSD)
@@ -1114,6 +1167,8 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 			"stop_pct":    p.StopFloorPct,
 			"current_usd": round2(p.SizeUSD*p.RemainingFrac + p.PnLUSD),
 			"gain_pct":    p.PnLPct,
+			"peak_pct":    positionPeakPct(p),
+			"floor_pct":   p.StopFloorPct,
 			"tx_sig":      p.TxSig,
 			"took_half":   p.TookHalf,
 		})
