@@ -536,6 +536,13 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(trailGiveInput)
 
+        container.addView(fieldLabel("Stop Loss % (DESK_STOP_LOSS_PCT · −25 s.d. −1)"))
+        val stopLossInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
+            setText(parsed.stopLossPct)
+        }
+        container.addView(stopLossInput)
+
         container.addView(fieldLabel("Maks Posisi Terbuka (DESK_MAX_OPEN_POSITIONS · 1–20)"))
         val maxOpenPosInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
@@ -996,6 +1003,7 @@ class MainActivity : AppCompatActivity() {
                     takeProfitPct = tp1Input.text.toString(),
                     takeProfitFracPct = tp1FracInput.text.toString(),
                     trailGivebackPct = trailGiveInput.text.toString(),
+                    stopLossPct = stopLossInput.text.toString(),
                     minSolForGas = minGasInput.text.toString(),
                     txConfirmTimeoutSec = confirmTimeoutInput.text.toString(),
                     maxPriceImpactPct = maxImpactInput.text.toString(),

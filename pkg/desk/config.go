@@ -34,6 +34,14 @@ const (
 	StopPct     = -6.0
 	MaxHoldHours = 4.0
 
+	// Stop loss is configurable so a slow/stale price feed cannot hide a larger drawdown.
+	MinStopLossPct = -25.0
+	MaxStopLossPct = -1.0
+	// Price staleness: warn (and surface it in the dashboard) when a position mark is older than this.
+	DefaultPriceStaleSec = 120
+	MinPriceStaleSec     = 15
+	MaxPriceStaleSec     = 3600
+
 	// Take-profit ladder: sell a fraction of the position at the first target, then let the rest
 	// run until the second target or the trailing floor.
 	DefaultTakeProfitPct    = 30.0
@@ -151,6 +159,8 @@ type Config struct {
 	MaxTop10Pct         float64
 	MinLPLockedPct      float64
 	MaxChange1hPct      float64
+	StopLossPct         float64
+	PriceStaleSec       int
 	TakeProfitPct       float64
 	TakeProfitFrac      float64
 	TakeProfit2Pct      float64
@@ -616,6 +626,19 @@ func LoadConfig(envPath string) *Config {
 	} else if maxChange1hPct > MaxAllowedChange1hPct {
 		maxChange1hPct = MaxAllowedChange1hPct
 	}
+	stopLossPct := getEnvFloat("DESK_STOP_LOSS_PCT", StopPct)
+	if !isFinite(stopLossPct) || stopLossPct >= 0 || stopLossPct < MinStopLossPct {
+		stopLossPct = StopPct
+	} else if stopLossPct > MaxStopLossPct {
+		stopLossPct = MaxStopLossPct
+	}
+	priceStaleSec := getEnvInt("DESK_PRICE_STALE_SEC", DefaultPriceStaleSec)
+	if priceStaleSec < MinPriceStaleSec {
+		priceStaleSec = MinPriceStaleSec
+	} else if priceStaleSec > MaxPriceStaleSec {
+		priceStaleSec = MaxPriceStaleSec
+	}
+
 	takeProfitPct := getEnvFloat("DESK_TAKE_PROFIT_PCT", DefaultTakeProfitPct)
 	if !isFinite(takeProfitPct) || takeProfitPct < MinTakeProfitPct {
 		takeProfitPct = DefaultTakeProfitPct
@@ -735,6 +758,8 @@ func LoadConfig(envPath string) *Config {
 		MaxTop10Pct:         maxTop10Pct,
 		MinLPLockedPct:      minLPLockedPct,
 		MaxChange1hPct:      maxChange1hPct,
+		StopLossPct:         stopLossPct,
+		PriceStaleSec:       priceStaleSec,
 		TakeProfitPct:       takeProfitPct,
 		TakeProfitFrac:      takeProfitFrac,
 		TakeProfit2Pct:      takeProfit2Pct,

@@ -613,6 +613,8 @@ func (s *Server) buildSettingsSnapshot() SettingsSnapshot {
 		MaxTop10Pct:         cfg.MaxTop10Pct,
 		MinLPLockedPct:      cfg.MinLPLockedPct,
 		MaxChange1hPct:      cfg.MaxChange1hPct,
+		StopLossPct:         cfg.StopLossPct,
+		PriceStaleSec:       cfg.PriceStaleSec,
 		TakeProfitPct:       cfg.TakeProfitPct,
 		TakeProfitFracPct:   round2(cfg.TakeProfitFrac * 100),
 		TakeProfit2Pct:      cfg.TakeProfit2Pct,
@@ -1035,6 +1037,22 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			updates["DESK_MIN_LP_LOCKED_PCT"] = strconv.FormatFloat(v, 'f', -1, 64)
 		}
+		if req.StopLossPct != nil {
+			v := *req.StopLossPct
+			if !isFinite(v) || v >= 0 || v < MinStopLossPct {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("DESK_STOP_LOSS_PCT harus antara %.0f dan %.0f", MinStopLossPct, MaxStopLossPct))
+				return
+			}
+			updates["DESK_STOP_LOSS_PCT"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		if req.PriceStaleSec != nil {
+			v := *req.PriceStaleSec
+			if v < MinPriceStaleSec || v > MaxPriceStaleSec {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("DESK_PRICE_STALE_SEC harus antara %d dan %d", MinPriceStaleSec, MaxPriceStaleSec))
+				return
+			}
+			updates["DESK_PRICE_STALE_SEC"] = strconv.Itoa(v)
+		}
 		if req.TakeProfitPct != nil {
 			v := *req.TakeProfitPct
 			if !isFinite(v) || v < MinTakeProfitPct || v > MaxTakeProfitPct {
@@ -1135,6 +1153,19 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 }
 
 // buildUIState maps DeskState to the JSON schema consumed by ui_main.html.
+// positionPriceAgeSec returns how old the mark price of a position is, or -1 when it was never
+// refreshed (so the dashboard can flag stale data instead of showing a frozen PnL).
+func positionPriceAgeSec(p Position) int64 {
+	if p.LastPriceUnix <= 0 {
+		return -1
+	}
+	age := time.Now().Unix() - p.LastPriceUnix
+	if age < 0 {
+		return 0
+	}
+	return age
+}
+
 // positionPeakPct returns the peak gain of a position in percent (0 when entry price is unset).
 func positionPeakPct(p Position) float64 {
 	if !isFinite(p.EntryPrice) || p.EntryPrice <= 0 || !isFinite(p.PeakPrice) {
@@ -1168,6 +1199,9 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 			"current_usd": round2(p.SizeUSD*p.RemainingFrac + p.PnLUSD),
 			"gain_pct":    p.PnLPct,
 			"peak_pct":    positionPeakPct(p),
+			"price_source": p.PriceSource,
+			"price_age_sec": positionPriceAgeSec(p),
+			"price_stale":  p.PriceStale,
 			"floor_pct":   p.StopFloorPct,
 			"tx_sig":      p.TxSig,
 			"took_half":   p.TookHalf,
