@@ -2212,6 +2212,19 @@ func (c *Crew) runAnalyst(t TokenCandidate) TokenCandidate {
 
 // --- Agent 4: Executor ---
 
+// positionSizeUSD returns the notional size of one new position. A fixed USD amount
+// (DESK_FIXED_TRADE_USD, default $2) keeps the cost per trade predictable instead of scaling with
+// equity; setting DESK_FIXED_TRADE_USD=0 restores the legacy percentage sizing (MaxSizePct).
+func positionSizeUSD(cfg *Config, baseEquity float64) float64 {
+	if cfg != nil && isFinite(cfg.FixedTradeUSD) && cfg.FixedTradeUSD > 0 {
+		return round2(cfg.FixedTradeUSD)
+	}
+	if !isFinite(baseEquity) || baseEquity <= 0 {
+		return 0
+	}
+	return round2(baseEquity * MaxSizePct)
+}
+
 func (c *Crew) runExecutor(ctx context.Context, t TokenCandidate) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -2229,7 +2242,12 @@ func (c *Crew) runExecutor(ctx context.Context, t TokenCandidate) {
 	}
 
 	execMode := c.cfg.ExecutionMode
-	sizeUSD := round2(c.state.EquityUSD * MaxSizePct)
+	sizeUSD := positionSizeUSD(c.cfg, c.state.EquityUSD)
+	// Paper/demo positions cannot exceed the simulated equity; live sizes are clamped later by
+	// the spendable SOL balance and DESK_MAX_LIVE_TRADE_USD.
+	if c.state.EquityUSD > 0 && sizeUSD > c.state.EquityUSD {
+		sizeUSD = round2(c.state.EquityUSD)
+	}
 	if !isFinite(sizeUSD) || sizeUSD <= 0 {
 		return
 	}
@@ -2272,7 +2290,8 @@ func (c *Crew) runExecutor(ctx context.Context, t TokenCandidate) {
 		if !isFinite(liveBase) || liveBase <= 0 {
 			liveBase = c.state.WalletBalanceUSD
 		}
-		sizeUSD = round2(liveBase * MaxSizePct)
+		requestedUSD := positionSizeUSD(c.cfg, liveBase)
+		sizeUSD = requestedUSD
 		spendableSOL := c.state.WalletSolBalance - c.cfg.MinSolForGas
 		if spendableSOL <= 0.0001 {
 			c.lastExecErr = fmt.Sprintf("Saldo %.6f SOL <= cadangan gas %.4f SOL", c.state.WalletSolBalance, c.cfg.MinSolForGas)
@@ -2289,6 +2308,9 @@ func (c *Crew) runExecutor(ctx context.Context, t TokenCandidate) {
 		}
 		if sizeUSD > c.cfg.MaxLiveTradeUSD {
 			sizeUSD = round2(c.cfg.MaxLiveTradeUSD)
+		}
+		if sizeUSD < requestedUSD {
+			c.addLogLocked("Executor", "INFO", fmt.Sprintf("Size %s disesuaikan $%.2f → $%.2f (saldo spendable / cap live)", t.Symbol, requestedUSD, sizeUSD))
 		}
 		if !isFinite(sizeUSD) || sizeUSD < 0.05 {
 			c.lastExecErr = fmt.Sprintf("Ukuran posisi $%.2f < $0.05", sizeUSD)

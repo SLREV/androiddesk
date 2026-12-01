@@ -102,6 +102,7 @@ class EnvSettingsTest {
         assertEquals("live", map["DESK_EXECUTION_MODE"])
         assertEquals(EnvSettings.LIVE_CONFIRM_PHRASE, map["DESK_LIVE_CONFIRM"])
         assertEquals("https://mainnet.helius-rpc.com/?api-key=test123", map["SOLANA_RPC_URL"])
+        assertEquals("2", map["DESK_FIXED_TRADE_USD"])
     }
 
     @Test
@@ -130,6 +131,9 @@ class EnvSettingsTest {
         assertNotNull(EnvSettings.validate(base.copy(intervalSec = "1")))
         assertNotNull(EnvSettings.validate(base.copy(llmCooldownSec = "-5")))
         assertNotNull(EnvSettings.validate(base.copy(maxLiveTradeUsd = "0")))
+        assertNotNull(EnvSettings.validate(base.copy(fixedTradeUsd = "0.01")))
+        assertNull(EnvSettings.validate(base.copy(fixedTradeUsd = "0")))
+        assertNull(EnvSettings.validate(base.copy(fixedTradeUsd = "2.5")))
         assertNotNull(EnvSettings.validate(base.copy(minSolForGas = "0.001")))
         assertNotNull(EnvSettings.validate(base.copy(txConfirmTimeoutSec = "5")))
         assertNotNull(EnvSettings.validate(base.copy(maxPriceImpactPct = "50")))

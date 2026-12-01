@@ -602,6 +602,7 @@ func (s *Server) buildSettingsSnapshot() SettingsSnapshot {
 		HasSolanaPrivateKey: cfg.SolanaPrivateKey != "",
 		HasJupiterAPIKey:    cfg.JupiterAPIKey != "",
 		MaxLiveTradeUSD:     cfg.MaxLiveTradeUSD,
+		FixedTradeUSD:       cfg.FixedTradeUSD,
 		MinSolForGas:        cfg.MinSolForGas,
 		SlippageBps:         cfg.SlippageBps,
 		PriorityFeeLamports: cfg.PriorityFeeLamports,
@@ -945,6 +946,14 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			}
 			updates["DESK_MAX_LIVE_TRADE_USD"] = strconv.FormatFloat(v, 'f', -1, 64)
 		}
+		if req.FixedTradeUSD != nil {
+			v := *req.FixedTradeUSD
+			if !isFinite(v) || v < 0 || (v > 0 && v < MinFixedTradeUSD) || v > MaxFixedTradeUSD {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("DESK_FIXED_TRADE_USD harus 0 (pakai persentase) atau antara %.2f dan %.0f", MinFixedTradeUSD, MaxFixedTradeUSD))
+				return
+			}
+			updates["DESK_FIXED_TRADE_USD"] = strconv.FormatFloat(v, 'f', -1, 64)
+		}
 		if req.MinSolForGas != nil {
 			v := *req.MinSolForGas
 			if !isFinite(v) || v < MinLiveSolForGas || v > 10.0 {
@@ -1218,6 +1227,7 @@ func (s *Server) buildUIState(st DeskState) map[string]any {
 		"live_armed":           st.LiveArmed,
 		"live_status":          st.LiveStatus,
 		"max_live_trade_usd":   cfg.MaxLiveTradeUSD,
+		"fixed_trade_usd":      cfg.FixedTradeUSD,
 		"min_sol_for_gas":      cfg.MinSolForGas,
 		"paper":                st.Paper,
 		"execution_mode":       cfg.ExecutionMode,

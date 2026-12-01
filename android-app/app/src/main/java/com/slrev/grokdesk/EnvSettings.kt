@@ -28,6 +28,7 @@ data class EnvConfig(
     val hasSolanaPrivateKey: Boolean = false,
     val hasJupiterApiKey: Boolean = false,
     val maxLiveTradeUsd: String = "2",
+    val fixedTradeUsd: String = "2",
     val minSolForGas: String = "0.02",
     val slippageBps: String = "150",
     val priorityFeeLamports: String = "10000",
@@ -68,6 +69,7 @@ data class EnvFormInput(
     val liveConfirm: String = "",
     val llmGate: String = "advisory",
     val maxLiveTradeUsd: String = "2",
+    val fixedTradeUsd: String = "2",
     val minSolForGas: String = "0.02",
     val txConfirmTimeoutSec: String = "45",
     val maxPriceImpactPct: String = "5",
@@ -247,6 +249,7 @@ DESK_LLM_API_KEY=
             hasSolanaPrivateKey = !map["SOLANA_PRIVATE_KEY"].isNullOrBlank(),
             hasJupiterApiKey = !map["DESK_JUPITER_API_KEY"].isNullOrBlank() || !map["JUPITER_API_KEY"].isNullOrBlank(),
             maxLiveTradeUsd = map["DESK_MAX_LIVE_TRADE_USD"]?.ifBlank { null } ?: "2",
+            fixedTradeUsd = map["DESK_FIXED_TRADE_USD"]?.ifBlank { null } ?: "2",
             minSolForGas = map["DESK_MIN_SOL_FOR_GAS"]?.ifBlank { null } ?: "0.02",
             slippageBps = map["DESK_SLIPPAGE_BPS"]?.ifBlank { null } ?: "150",
             priorityFeeLamports = map["DESK_PRIORITY_FEE_LAMPORTS"]?.ifBlank { null } ?: "10000",
@@ -384,6 +387,11 @@ DESK_LLM_API_KEY=
         val maxTrade = input.maxLiveTradeUsd.trim().toDoubleOrNull()
         if (maxTrade == null || !maxTrade.isFinite() || maxTrade <= 0.0 || maxTrade > 10000.0) {
             return "Maks trade live (USD) harus antara 0.1 dan 10000."
+        }
+
+        val fixedTrade = input.fixedTradeUsd.trim().toDoubleOrNull()
+        if (fixedTrade == null || !fixedTrade.isFinite() || fixedTrade < 0.0 || (fixedTrade > 0.0 && fixedTrade < 0.05) || fixedTrade > 10000.0) {
+            return "Ukuran per trade (USD) harus 0 (pakai % equity) atau antara 0.05 dan 10000."
         }
 
         val minGas = input.minSolForGas.trim().toDoubleOrNull()
@@ -539,6 +547,7 @@ DESK_LLM_API_KEY=
         }
 
         updates["DESK_MAX_LIVE_TRADE_USD"] = input.maxLiveTradeUsd.trim()
+        updates["DESK_FIXED_TRADE_USD"] = input.fixedTradeUsd.trim()
         updates["DESK_MIN_SOL_FOR_GAS"] = input.minSolForGas.trim()
         updates["DESK_SLIPPAGE_BPS"] = input.slippageBps.trim()
         updates["DESK_PRIORITY_FEE_LAMPORTS"] = input.priorityFeeLamports.trim()
