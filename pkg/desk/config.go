@@ -16,7 +16,12 @@ import (
 const (
 	LiveConfirmPhrase    = "I_UNDERSTAND_REAL_MONEY"
 	EquityStartUSD       = 150.0
+	// MaxSizePct is the legacy fallback (share of equity per position) used only when
+	// DESK_FIXED_TRADE_USD=0. The default sizing is a fixed USD amount per position.
 	MaxSizePct              = 0.08
+	DefaultFixedTradeUSD    = 2.0
+	MinFixedTradeUSD        = 0.05
+	MaxFixedTradeUSD        = MaxLiveTradeCapUSD
 	MaxOpenPositions        = 3
 	MinAllowedOpenPositions = 1
 	MaxAllowedOpenPositions = 20
@@ -103,6 +108,8 @@ type Config struct {
 	Paper               bool
 	LiveConfirm         string
 	MaxLiveTradeUSD     float64
+	// FixedTradeUSD is the notional USD size of every new position (0 = legacy % of equity).
+	FixedTradeUSD       float64
 	MinSolForGas        float64
 	GrokModel           string
 	GrokCooldownSec     float64
@@ -531,6 +538,14 @@ func LoadConfig(envPath string) *Config {
 	} else if maxLiveTradeUSD > MaxLiveTradeCapUSD {
 		maxLiveTradeUSD = MaxLiveTradeCapUSD
 	}
+	fixedTradeUSD := getEnvFloat("DESK_FIXED_TRADE_USD", DefaultFixedTradeUSD)
+	if !isFinite(fixedTradeUSD) || fixedTradeUSD < 0 {
+		fixedTradeUSD = DefaultFixedTradeUSD
+	} else if fixedTradeUSD > 0 && fixedTradeUSD < MinFixedTradeUSD {
+		fixedTradeUSD = MinFixedTradeUSD
+	} else if fixedTradeUSD > MaxFixedTradeUSD {
+		fixedTradeUSD = MaxFixedTradeUSD
+	}
 	minSolForGas := getEnvFloat("DESK_MIN_SOL_FOR_GAS", 0.01)
 	if minSolForGas < 0 {
 		minSolForGas = 0.01
@@ -640,6 +655,7 @@ func LoadConfig(envPath string) *Config {
 		Paper:               execMode != "live",
 		LiveConfirm:         strings.TrimSpace(lookup("DESK_LIVE_CONFIRM")),
 		MaxLiveTradeUSD:     maxLiveTradeUSD,
+		FixedTradeUSD:       fixedTradeUSD,
 		MinSolForGas:        minSolForGas,
 		GrokModel:           getEnv("DESK_GROK_MODEL", "grok-4.7"),
 		GrokCooldownSec:     clampCooldownSec(getEnvFloat("DESK_GROK_COOLDOWN_SEC", DefaultCooldownSec)),

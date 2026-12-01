@@ -501,6 +501,13 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
+        container.addView(fieldLabel("Ukuran per Trade USD (DESK_FIXED_TRADE_USD · 0 = % equity)"))
+        val fixedTradeInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(parsed.fixedTradeUsd)
+        }
+        container.addView(fixedTradeInput)
+
         container.addView(fieldLabel("Maks Trade Live USD (DESK_MAX_LIVE_TRADE_USD)"))
         val maxTradeInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
@@ -964,6 +971,7 @@ class MainActivity : AppCompatActivity() {
                     liveConfirm = liveConfirmInput.text.toString(),
                     llmGate = if (llmGateSpinner.selectedItemPosition == 1) "veto" else "advisory",
                     maxLiveTradeUsd = maxTradeInput.text.toString(),
+                    fixedTradeUsd = fixedTradeInput.text.toString(),
                     minSolForGas = minGasInput.text.toString(),
                     txConfirmTimeoutSec = confirmTimeoutInput.text.toString(),
                     maxPriceImpactPct = maxImpactInput.text.toString(),

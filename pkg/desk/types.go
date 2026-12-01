@@ -203,6 +203,7 @@ type SettingsSnapshot struct {
 	LiveConfirm         string   `json:"live_confirm"`
 	HasLiveConfirm      bool     `json:"has_live_confirm"`
 	MaxLiveTradeUSD     float64  `json:"max_live_trade_usd"`
+	FixedTradeUSD       float64  `json:"fixed_trade_usd"`
 	MinSolForGas        float64  `json:"min_sol_for_gas"`
 	TxConfirmTimeoutSec int      `json:"tx_confirm_timeout_sec"`
 	MaxPriceImpactPct   float64  `json:"max_price_impact_pct"`
@@ -248,6 +249,7 @@ type SettingsUpdate struct {
 	ExecutionMode         string   `json:"execution_mode"`
 	LiveConfirm           *string  `json:"live_confirm,omitempty"`
 	MaxLiveTradeUSD       *float64 `json:"max_live_trade_usd,omitempty"`
+	FixedTradeUSD         *float64 `json:"fixed_trade_usd,omitempty"`
 	MinSolForGas          *float64 `json:"min_sol_for_gas,omitempty"`
 	TxConfirmTimeoutSec   *int     `json:"tx_confirm_timeout_sec,omitempty"`
 	MaxPriceImpactPct     *float64 `json:"max_price_impact_pct,omitempty"`
