@@ -569,6 +569,28 @@
   </div>
 </div>
 
+<div class="modal-bg" id="forceModal" role="dialog" aria-modal="true" aria-labelledby="forceModalTitle">
+  <div class="modal" style="max-width:440px">
+    <div class="modal-head">
+      <div>
+        <h3 id="forceModalTitle">Lepas Posisi Ghost</h3>
+        <div class="muted" style="font-size:11.5px" id="forceModalSub">Tanpa swap on-chain — hanya membersihkan state</div>
+      </div>
+      <button class="btn sm" type="button" id="forceModalX">✕</button>
+    </div>
+    <div class="modal-body" style="padding:16px 18px">
+      <div id="forceModalText" style="font-size:13.5px;line-height:1.5"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="modal-msg" id="forceModalMsg"></span>
+      <div style="display:flex;gap:8px">
+        <button class="btn" type="button" id="cancelForceBtn">Batal</button>
+        <button class="btn pri" type="button" id="confirmForceBtn">Ya, Lepas Posisi</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
   if (location.search) history.replaceState(null, "", location.pathname);
 (function(){
@@ -778,10 +800,12 @@
       const gainVal = Number(p.gain_pct||0);
       const isClosing = p.id && closingPosIds.has(p.id);
       const closeBtn = p.id ? `<button class="btn sm danger" type="button" data-close-id="${esc(p.id)}" data-close-live="${p.execution==="live"?"1":"0"}" data-close-sym="${esc(p.symbol)}"${isClosing?" disabled":""}>${isClosing?"⏳ Menjual…":"Close"}</button>` : "";
+      const forceBtn = (p.id && p.execution==="live") ? `<button class="btn sm" type="button" data-force-id="${esc(p.id)}" data-force-sym="${esc(p.symbol)}" title="Hapus posisi ghost: token sudah 0 di wallet (mis. dijual manual di Phantom)"${isClosing?" disabled":""}>Lepas</button>` : "";
       return `<div class="pos-row">
         <div><b>$${esc(p.symbol)}</b> <span class="muted">[${exTag}] score ${esc(scoreVal)} · stop ${esc(stopVal)}%${txHtml}</span></div>
         <div class="pos-right">
           <span>$${Number(p.current_usd).toFixed(2)} <span class="${gainVal>=0?"pos":"neg"}">${gainVal>=0?"+":""}${gainVal.toFixed(1)}%</span></span>
+          ${forceBtn}
           ${closeBtn}
         </div>
       </div>`;
@@ -1026,6 +1050,9 @@
         let errMsg = "";
         try { const j = await r.json(); errMsg = j.error || ""; } catch (_) {}
         if (!errMsg) errMsg = `Gagal menutup ${sym} (HTTP ${r.status})`;
+        if (/saldo token 0/i.test(errMsg)) {
+          errMsg = `👻 ${errMsg} — token sudah tidak ada di wallet (mis. dijual manual di Phantom). Klik tombol "Lepas" pada posisi $${sym}.`;
+        }
         showToast(errMsg, "err");
         return;
       }
@@ -1043,7 +1070,59 @@
     }
   }
 
+  const forceModal = $("#forceModal");
+  let pendingForce = null;
+  function hideForceModal(){
+    forceModal.classList.remove("open");
+    pendingForce = null;
+  }
+  async function executeForceRelease(id, sym){
+    if (!id || closingPosIds.has(id)) return;
+    closingPosIds.add(id);
+    if (lastState) render(lastState);
+    showToast(`⏳ Melepas posisi ghost $${sym} (tanpa swap)…`, "ok");
+    try {
+      const r = await fetch("/api/control", {
+        method:"POST",
+        headers:{"content-type":"application/json","x-desk-csrf":"1"},
+        body:JSON.stringify({action:"force_close_position", position_id:id})
+      });
+      if (r.status === 401) { location.reload(); return; }
+      if (!r.ok) {
+        let errMsg = "";
+        try { const j = await r.json(); errMsg = j.error || ""; } catch (_) {}
+        if (!errMsg) errMsg = `Gagal melepas $${sym} (HTTP ${r.status})`;
+        showToast(errMsg, "err");
+        return;
+      }
+      const st = await r.json();
+      closingPosIds.delete(id);
+      render(st);
+      showToast(`✓ Posisi $${sym} dilepas (token sudah 0 di wallet), slot bebas.`, "ok");
+    } catch (_) {
+      showToast(`Gagal menghubungi server lokal saat melepas $${sym}.`, "err");
+    } finally {
+      if (closingPosIds.has(id)) {
+        closingPosIds.delete(id);
+        if (lastState) render(lastState);
+      }
+    }
+  }
+
   $("#posList").addEventListener("click", (e)=>{
+    const forceBtnEl = e.target && e.target.closest ? e.target.closest("[data-force-id]") : null;
+    if (forceBtnEl && !forceBtnEl.disabled) {
+      const fid = forceBtnEl.dataset.forceId;
+      const fsym = forceBtnEl.dataset.forceSym || fid;
+      if (!fid || closingPosIds.has(fid)) return;
+      pendingForce = {id:fid, sym:fsym};
+      $("#forceModalTitle").textContent = `Lepas Posisi $${fsym}?`;
+      $("#forceModalSub").textContent = "Tidak ada transaksi on-chain yang dikirim";
+      $("#forceModalText").textContent = `Posisi $${fsym} akan dihapus dari dashboard TANPA menjual apa pun. Gunakan ini hanya jika saldo token di wallet sudah 0 (mis. sudah dijual manual di Phantom). Server tetap memverifikasi saldo on-chain dan menolak jika token masih ada. PnL dicatat sebagai estimasi.`;
+      $("#forceModalMsg").textContent = "";
+      forceModal.classList.add("open");
+      return;
+    }
     const btn = e.target && e.target.closest ? e.target.closest("[data-close-id]") : null;
     if (!btn || btn.disabled) return;
     const id = btn.dataset.closeId;
@@ -1070,7 +1149,20 @@
     hideCloseModal();
     executeClosePosition(target.id, target.sym, target.isLive);
   };
-  document.addEventListener("keydown", (e)=>{ if (e.key === "Escape" && closeModal.classList.contains("open")) hideCloseModal(); });
+  $("#forceModalX").onclick = hideForceModal;
+  $("#cancelForceBtn").onclick = hideForceModal;
+  forceModal.onclick = (e)=>{ if (e.target === forceModal) hideForceModal(); };
+  $("#confirmForceBtn").onclick = ()=>{
+    if (!pendingForce) { hideForceModal(); return; }
+    const target = pendingForce;
+    hideForceModal();
+    executeForceRelease(target.id, target.sym);
+  };
+  document.addEventListener("keydown", (e)=>{
+    if (e.key !== "Escape") return;
+    if (closeModal.classList.contains("open")) hideCloseModal();
+    if (forceModal.classList.contains("open")) hideForceModal();
+  });
 
   $("#passBtn").onclick = ()=>post("/api/pass");
   $("#stopBtn").onclick = ()=>post("/api/control", {action: $("#stopBtn").textContent.includes("Resume") ? "resume" : "stop"});

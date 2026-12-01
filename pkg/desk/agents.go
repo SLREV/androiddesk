@@ -21,6 +21,18 @@ import (
 const (
 	maxDexHTTPBytes = 1 << 20 // 1 MiB cap for DexScreener responses
 	maxLogFileBytes = 2 << 20 // 2 MiB rotation threshold for desk_log.jsonl
+
+	// externalCloseReason marks positions released because the wallet no longer holds
+	// the token (sold manually from Phantom or another wallet).
+	externalCloseReason = "external_close"
+	// ghostReconcileGrace keeps freshly opened positions out of the ghost check so an
+	// RPC node that has not yet indexed the new token account cannot drop a real position.
+	ghostReconcileGrace = 90 * time.Second
+	// ghostReconcileRPCTimeout bounds each on-chain balance probe during the reconcile pass.
+	ghostReconcileRPCTimeout = 8 * time.Second
+	// ghostZeroConfirmations is how many consecutive zero-balance readings are required before a
+	// position is released. A single flaky or partial RPC response can never close a real position.
+	ghostZeroConfirmations = 2
 )
 
 // ErrLivePositionsPresent is returned when a reset is blocked by open non-paper positions.
@@ -28,6 +40,10 @@ var ErrLivePositionsPresent = errors.New("reset blocked: live positions require 
 
 // ErrPositionNotFound is returned when a requested position ID does not exist.
 var ErrPositionNotFound = errors.New("position not found")
+
+// ErrPositionStillFunded is returned when a ghost release is attempted for a live position
+// whose token balance is not zero yet (the sell must go through Jupiter instead).
+var ErrPositionStillFunded = errors.New("posisi masih memegang token di wallet")
 
 type safetyCacheEntry struct {
 	MintRevoked   bool
@@ -60,6 +76,8 @@ type Crew struct {
 	posSeq          int
 	aiCmdSeq        int
 	lastLLMCall     time.Time
+	lastGhostCheck  time.Time
+	ghostStreak     map[string]int
 	safetyCache     map[string]safetyCacheEntry
 	lastSafetyErr    string
 	lastExecErr      string
@@ -273,6 +291,8 @@ func (c *Crew) ApplyConfig(newCfg *Config) {
 	c.state.WalletBalanceErr = ""
 	c.safetyCache = nil
 	c.lastLLMCall = time.Time{}
+	c.lastGhostCheck = time.Time{}
+	c.ghostStreak = nil
 	c.addLogLocked("Crew", "INFO", fmt.Sprintf("Settings reloaded (mode=%s exec=%s armed=%t llm=%v gate=%s)", newCfg.Mode, newCfg.ExecutionMode, armed, newCfg.LLMEnabled, newCfg.LLMGate))
 	c.persistStateLocked()
 	running := c.running
@@ -611,16 +631,114 @@ func (c *Crew) ClosePosition(ctx context.Context, posID string) (ClosedTrade, er
 	return trade, nil
 }
 
-// Reset resets paper trading state safely without racing with active cycles.
-func (c *Crew) Reset() error {
+// ForceClosePosition releases a live position without sending any swap. It is only allowed
+// when the wallet no longer holds the token (balance 0), which is exactly the "ghost position"
+// left behind by a manual sell in Phantom. The slot is freed immediately so auto-entry can
+// resume, and the position is moved to the closed-trade ledger with reason "external_close".
+func (c *Crew) ForceClosePosition(ctx context.Context, posID string) (ClosedTrade, error) {
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
 
+	posID = strings.TrimSpace(posID)
+	if posID == "" {
+		return ClosedTrade{}, ErrPositionNotFound
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	c.mu.RLock()
+	idx := -1
+	var pos Position
+	for i, p := range c.state.OpenPositions {
+		if p.ID == posID {
+			idx = i
+			pos = p
+			break
+		}
+	}
+	wallet := c.wallet
+	c.mu.RUnlock()
+	if idx < 0 {
+		return ClosedTrade{}, ErrPositionNotFound
+	}
+	if pos.Paper {
+		return ClosedTrade{}, errors.New("posisi paper: gunakan Close biasa")
+	}
+	if wallet == nil {
+		return ClosedTrade{}, errors.New("wallet client tidak tersedia")
+	}
+	pub := wallet.PublicKey()
+	if pub == "" {
+		return ClosedTrade{}, errors.New("wallet public key tidak tersedia")
+	}
+	rpcCtx, cancel := context.WithTimeout(ctx, ghostReconcileRPCTimeout)
+	raw, err := wallet.GetTokenBalanceRawContext(rpcCtx, pub, pos.Mint)
+	cancel()
+	if err != nil {
+		return ClosedTrade{}, fmt.Errorf("gagal cek saldo token on-chain: %w", err)
+	}
+	if raw > 0 {
+		return ClosedTrade{}, fmt.Errorf("%w (%d unit masih ada) — gunakan Close untuk menjual via Jupiter", ErrPositionStillFunded, raw)
+	}
+
 	c.mu.Lock()
-	for _, pos := range c.state.OpenPositions {
-		if !pos.Paper {
-			c.mu.Unlock()
-			return ErrLivePositionsPresent
+	curIdx := -1
+	for i, p := range c.state.OpenPositions {
+		if p.ID == posID {
+			curIdx = i
+			pos = p
+			break
+		}
+	}
+	if curIdx < 0 {
+		c.mu.Unlock()
+		return ClosedTrade{}, ErrPositionNotFound
+	}
+	pnlPct := 0.0
+	if isFinite(pos.EntryPrice) && pos.EntryPrice > 0 && isFinite(pos.CurrentPrice) && pos.CurrentPrice > 0 {
+		pnlPct = ((pos.CurrentPrice - pos.EntryPrice) / pos.EntryPrice) * 100.0
+	}
+	c.state.OpenPositions = append(c.state.OpenPositions[:curIdx], c.state.OpenPositions[curIdx+1:]...)
+	trade := c.releaseGhostPositionLocked(pos, pnlPct, "FORCE RELEASE")
+	c.recalcEquityLocked()
+	c.state.UpdatedAt = nowISO()
+	c.persistStateLocked()
+	c.mu.Unlock()
+
+	c.broadcastState()
+	return trade, nil
+}
+
+// Reset resets paper trading state safely without racing with active cycles.
+func (c *Crew) Reset() error {
+	return c.resetContext(context.Background(), false)
+}
+
+// ResetForce resets state even when live positions are present, but only after verifying that
+// every live position holds zero tokens on-chain (ghost positions left by manual sells).
+// Funded positions still block the reset and must be sold from the dashboard first.
+func (c *Crew) ResetForce(ctx context.Context) error {
+	return c.resetContext(ctx, true)
+}
+
+func (c *Crew) resetContext(ctx context.Context, force bool) error {
+	c.runMu.Lock()
+	defer c.runMu.Unlock()
+
+	if force {
+		if err := c.verifyLivePositionsEmptyContext(ctx); err != nil {
+			return err
+		}
+	}
+
+	c.mu.Lock()
+	if !force {
+		for _, pos := range c.state.OpenPositions {
+			if !pos.Paper {
+				c.mu.Unlock()
+				return ErrLivePositionsPresent
+			}
 		}
 	}
 	c.state.EquityStartUSD = EquityStartUSD
@@ -646,6 +764,45 @@ func (c *Crew) Reset() error {
 	c.mu.Unlock()
 
 	c.broadcastState()
+	return nil
+}
+
+// verifyLivePositionsEmptyContext reports whether every live position has zero token balance
+// on-chain. RPC failures fail closed (reset stays blocked).
+func (c *Crew) verifyLivePositionsEmptyContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.RLock()
+	wallet := c.wallet
+	poss := make([]Position, 0, len(c.state.OpenPositions))
+	for _, p := range c.state.OpenPositions {
+		if !p.Paper {
+			poss = append(poss, p)
+		}
+	}
+	c.mu.RUnlock()
+	if len(poss) == 0 {
+		return nil
+	}
+	if wallet == nil {
+		return ErrLivePositionsPresent
+	}
+	pub := wallet.PublicKey()
+	if pub == "" {
+		return ErrLivePositionsPresent
+	}
+	for _, p := range poss {
+		rpcCtx, cancel := context.WithTimeout(ctx, ghostReconcileRPCTimeout)
+		raw, err := wallet.GetTokenBalanceRawContext(rpcCtx, pub, p.Mint)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("gagal verifikasi saldo on-chain %s: %w", p.Symbol, err)
+		}
+		if raw > 0 {
+			return ErrLivePositionsPresent
+		}
+	}
 	return nil
 }
 
@@ -929,7 +1086,7 @@ func (c *Crew) runOnceContext(ctx context.Context) DeskState {
 		diag.TopBlocker = "STOP darurat aktif"
 	case len(c.state.OpenPositions) >= c.maxOpenPositionsLocked():
 		maxOpen := c.maxOpenPositionsLocked()
-		diag.TopBlocker = fmt.Sprintf("Slot penuh (%d/%d posisi terbuka)", len(c.state.OpenPositions), maxOpen)
+		diag.TopBlocker = fmt.Sprintf("Slot penuh (%d/%d posisi terbuka) — cek posisi ghost (token 0 di wallet)", len(c.state.OpenPositions), maxOpen)
 	case c.lastExecErr != "":
 		diag.TopBlocker = c.lastExecErr
 	case diag.AnalystPass > 0 && diag.Executed == 0:
@@ -2220,6 +2377,152 @@ type pendingLiveAction struct {
 	currentPrice float64
 }
 
+// ghostPositionsContext returns the IDs of live positions whose SPL balance is already zero
+// on-chain, i.e. the token was sold outside the bot (manual Phantom sell, another terminal,
+// or a transfer to a different wallet). Such positions can never be closed by a Jupiter sell
+// ("saldo token 0"), so they would otherwise occupy a MaxOpenPositions slot forever.
+//
+// The probe is throttled by DESK_GHOST_RECONCILE_SEC, skips positions younger than
+// ghostReconcileGrace, and fails open on RPC errors: a position is only reported when the
+// node explicitly answers zero.
+func (c *Crew) ghostPositionsContext(ctx context.Context) map[string]uint64 {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	c.mu.RLock()
+	wallet := c.wallet
+	cfg := c.cfg
+	if wallet == nil || cfg == nil {
+		c.mu.RUnlock()
+		return nil
+	}
+	interval := time.Duration(cfg.GhostReconcileSec) * time.Second
+	if interval <= 0 {
+		c.mu.RUnlock()
+		return nil
+	}
+	now := time.Now()
+	if !c.lastGhostCheck.IsZero() && now.Sub(c.lastGhostCheck) < interval {
+		c.mu.RUnlock()
+		return nil
+	}
+	pub := wallet.PublicKey()
+	if pub == "" {
+		c.mu.RUnlock()
+		return nil
+	}
+
+	type ghostCandidate struct {
+		id   string
+		mint string
+	}
+	cands := make([]ghostCandidate, 0, len(c.state.OpenPositions))
+	for _, p := range c.state.OpenPositions {
+		if p.Paper || p.RemainingFrac <= 0 {
+			continue
+		}
+		if p.ID == "" || !isValidSolanaMint(p.Mint) {
+			continue
+		}
+		if p.OpenedUnix > 0 && now.Unix()-p.OpenedUnix < int64(ghostReconcileGrace/time.Second) {
+			continue
+		}
+		cands = append(cands, ghostCandidate{id: p.ID, mint: p.Mint})
+	}
+	prevStreak := make(map[string]int, len(cands))
+	for _, cand := range cands {
+		prevStreak[cand.id] = c.ghostStreak[cand.id]
+	}
+	c.mu.RUnlock()
+
+	// Record the attempt before any network I/O so a slow or hanging RPC cannot make the
+	// reconcile pass run on every single cycle.
+	c.mu.Lock()
+	if c.wallet != wallet {
+		c.mu.Unlock()
+		return nil
+	}
+	c.lastGhostCheck = now
+	c.mu.Unlock()
+
+	if len(cands) == 0 {
+		return nil
+	}
+
+	next := make(map[string]int, len(cands))
+	ghosts := make(map[string]uint64, len(cands))
+	for _, cand := range cands {
+		if ctx.Err() != nil {
+			break
+		}
+		rpcCtx, cancel := context.WithTimeout(ctx, ghostReconcileRPCTimeout)
+		raw, err := wallet.GetTokenBalanceRawContext(rpcCtx, pub, cand.mint)
+		cancel()
+		if err != nil {
+			// Fail open: an unverifiable read keeps the previous streak and never releases.
+			next[cand.id] = prevStreak[cand.id]
+			continue
+		}
+		if raw > 0 {
+			next[cand.id] = 0
+			continue
+		}
+		streak := prevStreak[cand.id] + 1
+		next[cand.id] = streak
+		if streak >= ghostZeroConfirmations {
+			ghosts[cand.id] = 0
+		}
+	}
+
+	// The wallet may have been replaced by a settings reload while probing; in that case the
+	// readings belong to the old client and must not be applied.
+	c.mu.Lock()
+	walletChanged := c.wallet != wallet
+	if !walletChanged {
+		c.ghostStreak = next
+	}
+	c.mu.Unlock()
+	if walletChanged {
+		return nil
+	}
+	if len(ghosts) == 0 {
+		return nil
+	}
+	return ghosts
+}
+
+// releaseGhostPositionLocked moves a position whose token balance is already zero into the
+// closed-trade ledger so its slot is freed. Expected to run with c.mu held.
+func (c *Crew) releaseGhostPositionLocked(pos Position, pnlPct float64, source string) ClosedTrade {
+	if !isFinite(pos.CurrentPrice) || pos.CurrentPrice <= 0 {
+		pnlPct = 0
+	}
+	realized := round2(pos.SizeUSD * pos.RemainingFrac * (pnlPct / 100.0))
+	c.state.RealizedPnLUSD = round2(c.state.RealizedPnLUSD + realized)
+	trade := ClosedTrade{
+		ID:         pos.ID,
+		Symbol:     pos.Symbol,
+		Mint:       pos.Mint,
+		EntryPrice: pos.EntryPrice,
+		ExitPrice:  pos.CurrentPrice,
+		SizeUSD:    round2(pos.SizeUSD * pos.RemainingFrac),
+		PnLPct:     round2(pnlPct),
+		PnLUSD:     realized,
+		Reason:     externalCloseReason,
+		ClosedAt:   nowISO(),
+		Paper:      false,
+	}
+	c.state.ClosedTrades = append([]ClosedTrade{trade}, c.state.ClosedTrades...)
+	if len(c.state.ClosedTrades) > 50 {
+		c.state.ClosedTrades = c.state.ClosedTrades[:50]
+	}
+	c.addLogLocked("Risk", "WARN", fmt.Sprintf(
+		"%s %s: saldo token on-chain 0 (dijual di luar bot) — slot dibebaskan, PnL estimasi %+.1f%% ($%+.2f)",
+		source, pos.Symbol, pnlPct, realized))
+	return trade
+}
+
 func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 	// Phase A: Fetch live prices from DexScreener outside the lock so SSE/HTTP never blocks.
 	livePrices := map[string]float64{}
@@ -2241,6 +2544,9 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 		}
 	}
 
+	// Phase A2: Detect positions already sold outside the bot (token balance 0 on-chain).
+	ghostIDs := c.ghostPositionsContext(ctx)
+
 	// Phase B: Evaluate stops, take-half, and exits under lock; defer live on-chain sells outside lock.
 	var liveActions []pendingLiveAction
 
@@ -2252,6 +2558,7 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 
 	var remaining []Position
 	nowUnix := time.Now().Unix()
+	ghostsClosed := 0
 
 	for _, pos := range c.state.OpenPositions {
 		if !isFinite(pos.EntryPrice) || pos.EntryPrice <= 0 {
@@ -2272,6 +2579,14 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 		peakPct := ((pos.PeakPrice - pos.EntryPrice) / pos.EntryPrice) * 100.0
 		pos.PnLPct = round2(pnlPct)
 		pos.PnLUSD = round2(pos.SizeUSD * pos.RemainingFrac * (pnlPct / 100.0))
+
+		// External close: the wallet no longer holds this token, so a Jupiter sell would fail
+		// forever with "saldo token 0". Release the slot and record an estimated result.
+		if _, isGhost := ghostIDs[pos.ID]; isGhost {
+			c.releaseGhostPositionLocked(pos, pnlPct, "EXTERNAL CLOSE")
+			ghostsClosed++
+			continue
+		}
 
 		// Trailing stop floor
 		floor := StopPct
@@ -2362,6 +2677,11 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 	}
 
 	c.state.OpenPositions = remaining
+	if ghostsClosed > 0 {
+		c.state.UpdatedAt = nowISO()
+		c.recalcEquityLocked()
+		c.persistStateLocked()
+	}
 	c.mu.Unlock()
 
 	// Phase C: Execute queued live on-chain Take-Half / Exit sells without holding c.mu.

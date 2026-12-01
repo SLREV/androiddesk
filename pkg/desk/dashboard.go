@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -484,6 +485,20 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadGateway, err.Error())
 			return
 		}
+	case "force_close_position":
+		// Release a "ghost" position: the token is already gone from the wallet (manual sell
+		// in Phantom), so no swap is sent and the MaxOpenPositions slot is freed immediately.
+		if _, err := s.crew.ForceClosePosition(r.Context(), req.PositionID); err != nil {
+			switch {
+			case errors.Is(err, ErrPositionNotFound):
+				writeJSONError(w, http.StatusNotFound, "posisi tidak ditemukan")
+			case errors.Is(err, ErrPositionStillFunded):
+				writeJSONError(w, http.StatusConflict, err.Error())
+			default:
+				writeJSONError(w, http.StatusBadGateway, err.Error())
+			}
+			return
+		}
 	default:
 		http.Error(w, "unknown action", http.StatusBadRequest)
 		return
@@ -505,12 +520,26 @@ func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if err := s.crew.Reset(); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, maxPostBodyBytes)
+	var req struct {
+		Force bool `json:"force"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	var err error
+	if req.Force {
+		err = s.crew.ResetForce(r.Context())
+	} else {
+		err = s.crew.Reset()
+	}
+	if err != nil {
 		if errors.Is(err, ErrLivePositionsPresent) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
-		http.Error(w, "reset failed", http.StatusInternalServerError)
+		http.Error(w, "reset failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

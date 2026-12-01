@@ -20,6 +20,12 @@ const (
 	MaxOpenPositions        = 3
 	MinAllowedOpenPositions = 1
 	MaxAllowedOpenPositions = 20
+	// DefaultGhostReconcileSec is how often (in seconds) live positions are re-checked
+	// against their real on-chain SPL balance so positions sold outside the bot
+	// (e.g. manually from Phantom) release their slot instead of retrying a dead sell.
+	DefaultGhostReconcileSec = 60
+	MinGhostReconcileSec     = 0 // 0 disables the reconcile pass
+	MaxGhostReconcileSec     = 3600
 	StopPct                 = -6.0
 	TakeHalfAtPct        = 100.0
 	MaxHoldHours         = 4.0
@@ -132,6 +138,7 @@ type Config struct {
 	TrenchesEnabled     bool
 	TrenchesMaxAgeMin   float64
 	MaxOpenPositions    int
+	GhostReconcileSec   int
 }
 
 // ValidateHTTPSURL enforces an HTTPS endpoint with a non-empty host and no credentials, query, or fragment.
@@ -590,6 +597,12 @@ func LoadConfig(envPath string) *Config {
 	} else if maxOpenPositions > MaxAllowedOpenPositions {
 		maxOpenPositions = MaxAllowedOpenPositions
 	}
+	ghostReconcileSec := getEnvInt("DESK_GHOST_RECONCILE_SEC", DefaultGhostReconcileSec)
+	if ghostReconcileSec < MinGhostReconcileSec {
+		ghostReconcileSec = MinGhostReconcileSec
+	} else if ghostReconcileSec > MaxGhostReconcileSec {
+		ghostReconcileSec = MaxGhostReconcileSec
+	}
 
 	llmGate := strings.ToLower(strings.TrimSpace(getEnv("DESK_LLM_GATE", "advisory")))
 	if llmGate != "veto" {
@@ -658,6 +671,7 @@ func LoadConfig(envPath string) *Config {
 		TrenchesEnabled:     trenchesEnabled,
 		TrenchesMaxAgeMin:   trenchesMaxAgeMin,
 		MaxOpenPositions:    maxOpenPositions,
+		GhostReconcileSec:   ghostReconcileSec,
 	}
 	if cfg.Mode != "live" {
 		cfg.Mode = "demo"
