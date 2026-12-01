@@ -213,6 +213,7 @@
       <span class="muted" id="walletSyncInfo">Waktu real-time WIB (UTC+7)</span>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn sm" id="syncWalletBtn" type="button">↻ Sync Saldo</button>
+        <button class="btn sm" id="reclaimRentBtn" type="button" title="Tutup akun token kosong & tarik kembali rent (~0.0015 SOL per akun)">💰 Klaim Rent</button>
         <button class="btn sm" id="quickTestAiBtn" type="button">⚡ Tes AI</button>
       </div>
     </div>
@@ -229,7 +230,7 @@
     </div>
     <div class="ai-chips">
       <button class="ai-chip" type="button" data-ai-prompt="Cek koin Solana paling potensial di DexScreener berdasarkan buy/sell 5m, volume 5m & 1h, likuiditas, dan market cap, lalu teruskan yang terbaik ke agent Scout dan Analyst.">🔥 Koin Potensial DexScreener</button>
-      <button class="ai-chip" type="button" data-ai-prompt="Cari memecoin Solana dengan tekanan beli 5 menit kuat (buys > sells) dan lonjakan volume 5m namun belum pump berlebih (+80% 1h), infokan ke Scout & Analyst.">⚡ Momentum 5 Menit</button>
+      <button class="ai-chip" type="button" data-ai-prompt="Cari memecoin Solana dengan tekanan beli 5 menit kuat (buys > sells) dan lonjakan volume 5m namun belum pump berlebih (+35% 1h), infokan ke Scout & Analyst.">⚡ Momentum 5 Menit</button>
       <button class="ai-chip" type="button" data-ai-prompt="Cek sentimen X (Twitter) 48 jam terakhir untuk kandidat DexScreener & cari memecoin Solana viral organik di X (hindari indikasi rug/farm), lalu teruskan ke Scout & Analyst.">𝕏 Sentimen &amp; Viral X</button>
       <button class="ai-chip" type="button" data-ai-prompt="Analisa koin baru dari Trenches Graduated (PumpSwap/Raydium/Meteora) yang berlikuiditas sehat, tekanan beli 5m kuat, dan belum distribusi, lalu teruskan yang terbaik ke Scout & Analyst.">🕳️ Scan Trenches Graduated</button>
       <button class="ai-chip" type="button" data-ai-prompt="Seleksi koin likuiditas > $60k dengan rasio buy/sell sehat dan hindari koin yang mulai distribusi. Jadikan ini fokus analisa rutin Analyst.">🛡 Filter Ketat &amp; Aturan Rutin</button>
@@ -359,6 +360,7 @@
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button class="btn sm" type="button" id="presetFilterStrict">Ketat ($40k)</button>
             <button class="btn sm pri" type="button" id="presetFilterBalanced">Seimbang ($15k)</button>
+            <button class="btn sm" type="button" id="presetFilterAntiPump">🛡 Anti-Pump (+35%)</button>
             <button class="btn sm" type="button" id="presetFilterActive">Aktif ($10k)</button>
             <button class="btn sm" type="button" id="presetFilterTrenches">🕳️ Trenches ($10k)</button>
           </div>
@@ -379,8 +381,8 @@
             <input id="sMinLP" type="number" min="50" max="100" step="5" value="90">
           </div>
           <div class="field">
-            <label for="sMaxChg1h">Maks Pump 1 Jam (20–300%)</label>
-            <input id="sMaxChg1h" type="number" min="20" max="300" step="10" value="80">
+            <label for="sMaxChg1h">Maks Pump 1 Jam (20–300% · anti-pump)</label>
+            <input id="sMaxChg1h" type="number" min="20" max="300" step="5" value="35">
           </div>
         </div>
         <label class="check-row">
@@ -531,8 +533,8 @@
             <input id="sSlippage" type="number" min="1" max="5000" step="1" value="150">
           </div>
           <div class="field">
-            <label for="sPriority">Priority Fee (lamports)</label>
-            <input id="sPriority" type="number" min="0" max="10000000" step="1000" value="50000">
+            <label for="sPriority">Priority Fee (lamports · 10.000 ≈ hemat)</label>
+            <input id="sPriority" type="number" min="0" max="10000000" step="1000" value="10000">
           </div>
         </div>
       </div>
@@ -1189,6 +1191,42 @@
       btn.textContent = "↻ Sync Saldo";
     }
   };
+  $("#reclaimRentBtn").onclick = async ()=>{
+    const btn = $("#reclaimRentBtn");
+    btn.disabled = true;
+    btn.textContent = "Menutup ATA…";
+    try {
+      const r = await fetch("/api/control", {
+        method:"POST",
+        headers:{"content-type":"application/json","x-desk-csrf":"1"},
+        body:JSON.stringify({action:"reclaim_rent"})
+      });
+      if (r.status === 401) { location.reload(); return; }
+      const d = await r.json().catch(()=>({}));
+      if (!r.ok) {
+        showToast(d.error || ("Gagal klaim rent (HTTP " + r.status + ")"), "err");
+        return;
+      }
+      render(d);
+      const rr = d.rent_reclaim || null;
+      if (!rr) {
+        showToast("Klaim rent selesai.", "ok");
+      } else if (rr.closed > 0) {
+        showToast(`✅ ${rr.closed} akun token ditutup · ${Number(rr.reclaimed_sol||0).toFixed(6)} SOL (≈ $${(Number(rr.reclaimed_sol||0)*Number((lastState&&lastState.wallet_sol_price_usd)||150)).toFixed(2)}) kembali ke wallet`, "ok");
+      } else if (rr.simulated > 0) {
+        showToast(`🔎 ${rr.simulated} akun bisa ditutup (~${Number(rr.reclaimed_sol||0).toFixed(6)} SOL). Aktifkan mode LIVE untuk benar-benar mengirim transaksi.`, "ok");
+      } else if (rr.last_error) {
+        showToast("Tidak ada rent yang bisa diklaim: " + rr.last_error, "err");
+      } else {
+        showToast("Tidak ada akun token kosong — semua rent sudah bersih. 🎉", "ok");
+      }
+    } catch (_) {
+      showToast("Gagal terhubung ke server dashboard.", "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "💰 Klaim Rent";
+    }
+  };
   $("#quickTestAiBtn").onclick = async ()=>{
     const btn = $("#quickTestAiBtn");
     btn.disabled = true;
@@ -1289,11 +1327,12 @@
     $("#sAllowT22").checked = !!allowT22;
     setModalMsg(`Preset Filter "${label}" diterapkan (Mint/Freeze & RugCheck tetap wajib). Klik Simpan.`, "ok");
   }
-  $("#presetFilterStrict").onclick = ()=> applyFilterPreset(40000, 25, 90, 80, false, "Ketat");
-  $("#presetFilterBalanced").onclick = ()=> applyFilterPreset(15000, 35, 80, 120, true, "Seimbang");
-  $("#presetFilterActive").onclick = ()=> applyFilterPreset(10000, 40, 70, 150, true, "Aktif");
+  $("#presetFilterStrict").onclick = ()=> applyFilterPreset(40000, 25, 90, 35, false, "Ketat");
+  $("#presetFilterAntiPump").onclick = ()=> applyFilterPreset(40000, 25, 90, 35, false, "Anti-Pump");
+  $("#presetFilterBalanced").onclick = ()=> applyFilterPreset(15000, 35, 80, 60, true, "Seimbang");
+  $("#presetFilterActive").onclick = ()=> applyFilterPreset(10000, 40, 70, 90, true, "Aktif");
   $("#presetFilterTrenches").onclick = ()=>{
-    applyFilterPreset(10000, 40, 70, 150, true, "Trenches Graduated");
+    applyFilterPreset(10000, 40, 70, 120, true, "Trenches Graduated");
     $("#sTrenchesEnabled").checked = true;
     $("#sTrenchesMaxAge").value = 180;
   };
@@ -1370,7 +1409,7 @@
       $("#sMinLiq").value = s.min_liquidity_usd ?? 40000;
       $("#sMaxTop10").value = s.max_top10_pct ?? 25;
       $("#sMinLP").value = s.min_lp_locked_pct ?? 90;
-      $("#sMaxChg1h").value = s.max_change_1h_pct ?? 80;
+      $("#sMaxChg1h").value = s.max_change_1h_pct ?? 35;
       $("#sAllowT22").checked = !!s.allow_safe_token2022;
       $("#sTrenchesEnabled").checked = !!s.trenches_enabled;
       $("#sTrenchesMaxAge").value = s.trenches_max_age_min ?? 360;
@@ -1409,7 +1448,7 @@
       $("#cJupKey").checked = false;
       setKeyBadge("#bJupKey", !!s.has_jupiter_api_key);
       $("#sSlippage").value = s.slippage_bps ?? 150;
-      $("#sPriority").value = s.priority_fee_lamports ?? 50000;
+      $("#sPriority").value = s.priority_fee_lamports ?? 10000;
       syncProviderUI();
       syncExecUI();
       setModalMsg("", "");

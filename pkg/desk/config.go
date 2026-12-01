@@ -49,9 +49,14 @@ const (
 	MaxAllowedTop10Pct       = 50.0
 	DefaultMinLPLockedPct    = 90.0
 	MinAllowedLPLockedPct    = 50.0
-	DefaultMaxChange1hPct    = 80.0
+	DefaultMaxChange1hPct    = 35.0
 	MinAllowedChange1hPct    = 20.0
 	MaxAllowedChange1hPct    = 300.0
+
+	// DefaultPriorityFeeLamports keeps a swap near 0.00001 SOL of priority fee (~0.2% of a small
+	// position) instead of the ~1% charged by the previous 50000-lamport default.
+	DefaultPriorityFeeLamports = 10000
+
 	DefaultTrenchesMaxAgeMin = 360.0
 	MinAllowedTrenchesAgeMin = 0.0
 	MaxAllowedTrenchesAgeMin = 1440.0
@@ -139,6 +144,9 @@ type Config struct {
 	TrenchesMaxAgeMin   float64
 	MaxOpenPositions    int
 	GhostReconcileSec   int
+	// AutoCloseATA closes a token account (recovering its rent) once the bot fully exits the
+	// position, and enables the one-click "Klaim Rent" sweep.
+	AutoCloseATA bool
 }
 
 // ValidateHTTPSURL enforces an HTTPS endpoint with a non-empty host and no credentials, query, or fragment.
@@ -535,7 +543,7 @@ func LoadConfig(envPath string) *Config {
 		slippageBps = 5000
 	}
 
-	priorityFee := getEnvInt("DESK_PRIORITY_FEE_LAMPORTS", 50000)
+	priorityFee := getEnvInt("DESK_PRIORITY_FEE_LAMPORTS", DefaultPriorityFeeLamports)
 	if priorityFee < 0 {
 		priorityFee = 0
 	} else if priorityFee > 10000000 {
@@ -597,6 +605,7 @@ func LoadConfig(envPath string) *Config {
 	} else if maxOpenPositions > MaxAllowedOpenPositions {
 		maxOpenPositions = MaxAllowedOpenPositions
 	}
+	autoCloseATA := !strings.EqualFold(strings.TrimSpace(getEnv("DESK_AUTO_CLOSE_ATA", "true")), "false")
 	ghostReconcileSec := getEnvInt("DESK_GHOST_RECONCILE_SEC", DefaultGhostReconcileSec)
 	if ghostReconcileSec < MinGhostReconcileSec {
 		ghostReconcileSec = MinGhostReconcileSec
@@ -672,6 +681,7 @@ func LoadConfig(envPath string) *Config {
 		TrenchesMaxAgeMin:   trenchesMaxAgeMin,
 		MaxOpenPositions:    maxOpenPositions,
 		GhostReconcileSec:   ghostReconcileSec,
+		AutoCloseATA:        autoCloseATA,
 	}
 	if cfg.Mode != "live" {
 		cfg.Mode = "demo"

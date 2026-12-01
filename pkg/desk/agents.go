@@ -139,16 +139,22 @@ func (c *Crew) maxOpenPositionsLocked() int {
 	return c.cfg.MaxOpenPositions
 }
 
+// change1hBucketLabel is the "why rejected" bucket for the anti-pump entry filter. It tracks the
+// default threshold so the dashboard label stays in sync with DefaultMaxChange1hPct.
+func change1hBucketLabel() string {
+	return fmt.Sprintf("+%.0f%% 1h", DefaultMaxChange1hPct)
+}
+
 func newKilledByRuleMap() map[string]int {
 	return map[string]int{
-		"liq < $40k":    0,
-		"mint/freeze":   0,
-		"LP unsafe":     0,
-		"top10 > 25%":   0,
-		"dev > 3%":      0,
-		"bundled > 10%": 0,
-		"+80% 1h":       0,
-		"missing data":  0,
+		"liq < $40k":          0,
+		"mint/freeze":         0,
+		"LP unsafe":           0,
+		"top10 > 25%":         0,
+		"dev > 3%":            0,
+		"bundled > 10%":       0,
+		change1hBucketLabel(): 0,
+		"missing data":        0,
 	}
 }
 
@@ -167,7 +173,7 @@ func ruleBucket(reason string) string {
 	case strings.Contains(reason, "rule #6"):
 		return "bundled > 10%"
 	case strings.Contains(reason, "rule #7"):
-		return "+80% 1h"
+		return change1hBucketLabel()
 	default:
 		return "missing data"
 	}
@@ -625,6 +631,7 @@ func (c *Crew) ClosePosition(ctx context.Context, posID string) (ClosedTrade, er
 	c.mu.Unlock()
 
 	if !trade.Paper {
+		c.autoCloseTokenAccountsForMint(ctx, trade.Mint)
 		c.syncWalletBalanceContext(ctx)
 	}
 	c.broadcastState()
@@ -2559,6 +2566,7 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 	var remaining []Position
 	nowUnix := time.Now().Unix()
 	ghostsClosed := 0
+	ghostMints := make([]string, 0, 2)
 
 	for _, pos := range c.state.OpenPositions {
 		if !isFinite(pos.EntryPrice) || pos.EntryPrice <= 0 {
@@ -2585,6 +2593,7 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 		if _, isGhost := ghostIDs[pos.ID]; isGhost {
 			c.releaseGhostPositionLocked(pos, pnlPct, "EXTERNAL CLOSE")
 			ghostsClosed++
+			ghostMints = append(ghostMints, pos.Mint)
 			continue
 		}
 
@@ -2684,7 +2693,17 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 	}
 	c.mu.Unlock()
 
+	// Ghost positions were sold outside the bot: close their leftover zero-balance ATAs so the
+	// rent is not stranded on the wallet.
+	for _, mint := range ghostMints {
+		if ctx.Err() != nil {
+			break
+		}
+		c.autoCloseTokenAccountsForMint(ctx, mint)
+	}
+
 	// Phase C: Execute queued live on-chain Take-Half / Exit sells without holding c.mu.
+	closedMints := make([]string, 0, len(liveActions))
 	for _, act := range liveActions {
 		if ctx.Err() != nil {
 			break
@@ -2757,9 +2776,20 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 				c.state.ClosedTrades = c.state.ClosedTrades[:50]
 			}
 			c.addLogLocked("Risk", "INFO", fmt.Sprintf("LIVE CLOSE OK %s (%s) tx=%s PnL=%+.1f%% ($%+.2f)", pos.Symbol, act.reason, res.Signature, act.pnlPct, realized))
+			if act.frac >= 0.999 {
+				closedMints = append(closedMints, pos.Mint)
+			}
 		}
 		c.persistStateLocked()
 		c.mu.Unlock()
+	}
+
+	// Position fully sold: close the now-empty ATA and recover its rent.
+	for _, mint := range closedMints {
+		if ctx.Err() != nil {
+			break
+		}
+		c.autoCloseTokenAccountsForMint(ctx, mint)
 	}
 
 	// Phase D: Recompute equity and check daily circuit breaker (-15%).
