@@ -460,6 +460,19 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	case "sync_wallet":
 		s.crew.syncWalletBalanceContext(r.Context())
 		s.crew.broadcastState()
+	case "reclaim_rent":
+		// Close every zero-balance token account (ATA) and recover the ~0.0015 SOL rent each
+		// one holds. This is the biggest recoverable "hidden cost" of small positions.
+		res, err := s.crew.ReclaimRent(r.Context())
+		if err != nil && res.Closed == 0 && res.Simulated == 0 {
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		st := s.buildUIState(s.crew.StateSnapshot())
+		st["rent_reclaim"] = res
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(st)
+		return
 	case "forward_watchlist":
 		if !s.crew.AddToWatchlist(WatchlistToken{
 			Mint:    req.Mint,
