@@ -113,6 +113,10 @@ type Position struct {
 	Paper          bool    `json:"paper"`
 	TxSig          string  `json:"tx_sig,omitempty"`
 	TokenRawAmount uint64  `json:"token_raw_amount,omitempty"`
+	// Mark-price bookkeeping so the dashboard can show how fresh the PnL really is.
+	PriceSource   string `json:"price_source,omitempty"`
+	LastPriceUnix int64  `json:"last_price_unix,omitempty"`
+	PriceStale    bool   `json:"price_stale,omitempty"`
 }
 
 // ClosedTrade records a completed trade.
@@ -212,6 +216,8 @@ type SettingsSnapshot struct {
 	MaxTop10Pct         float64  `json:"max_top10_pct"`
 	MinLPLockedPct      float64  `json:"min_lp_locked_pct"`
 	MaxChange1hPct      float64  `json:"max_change_1h_pct"`
+	StopLossPct         float64  `json:"stop_loss_pct"`
+	PriceStaleSec       int      `json:"price_stale_sec"`
 	TakeProfitPct       float64  `json:"take_profit_pct"`
 	TakeProfitFracPct   float64  `json:"take_profit_frac_pct"`
 	TakeProfit2Pct      float64  `json:"take_profit2_pct"`
@@ -263,6 +269,8 @@ type SettingsUpdate struct {
 	MaxTop10Pct           *float64 `json:"max_top10_pct,omitempty"`
 	MinLPLockedPct        *float64 `json:"min_lp_locked_pct,omitempty"`
 	MaxChange1hPct        *float64 `json:"max_change_1h_pct,omitempty"`
+	StopLossPct           *float64 `json:"stop_loss_pct,omitempty"`
+	PriceStaleSec         *int     `json:"price_stale_sec,omitempty"`
 	TakeProfitPct         *float64 `json:"take_profit_pct,omitempty"`
 	TakeProfitFracPct     *float64 `json:"take_profit_frac_pct,omitempty"`
 	TakeProfit2Pct        *float64 `json:"take_profit2_pct,omitempty"`

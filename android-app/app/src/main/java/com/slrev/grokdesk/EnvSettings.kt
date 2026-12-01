@@ -42,6 +42,7 @@ data class EnvConfig(
     val takeProfitPct: String = "30",
     val takeProfitFracPct: String = "50",
     val trailGivebackPct: String = "10",
+    val stopLossPct: String = "-6",
     val allowSafeToken2022: Boolean = false,
     val xaiModel: String = "grok-4-1-fast",
     val xaiXSearch: Boolean = true,
@@ -85,6 +86,7 @@ data class EnvFormInput(
     val takeProfitPct: String = "30",
     val takeProfitFracPct: String = "50",
     val trailGivebackPct: String = "10",
+    val stopLossPct: String = "-6",
     val allowSafeToken2022: Boolean = false,
     val xaiModel: String = "grok-4-1-fast",
     val xaiXSearch: Boolean = true,
@@ -270,6 +272,7 @@ DESK_LLM_API_KEY=
             takeProfitFracPct = map["DESK_TAKE_PROFIT_FRAC"]?.ifBlank { null }?.toDoubleOrNull()
                 ?.let { if (it <= 1.0) (it * 100).toInt().toString() else it.toInt().toString() } ?: "50",
             trailGivebackPct = map["DESK_TRAIL_GIVEBACK_PCT"]?.ifBlank { null } ?: "10",
+            stopLossPct = map["DESK_STOP_LOSS_PCT"]?.ifBlank { null } ?: "-6",
             allowSafeToken2022 = map["DESK_ALLOW_SAFE_TOKEN2022"]?.trim().equals("true", ignoreCase = true),
             xaiModel = map["DESK_XAI_MODEL"]?.ifBlank { null } ?: DEFAULT_XAI_MODEL,
             xaiXSearch = !map["DESK_XAI_X_SEARCH"]?.trim().equals("false", ignoreCase = true),
@@ -404,6 +407,10 @@ DESK_LLM_API_KEY=
             return "Ukuran per trade (USD) harus 0 (pakai % equity) atau antara 0.05 dan 10000."
         }
 
+        val stopLoss = input.stopLossPct.trim().toDoubleOrNull()
+        if (stopLoss == null || !stopLoss.isFinite() || stopLoss >= 0.0 || stopLoss < -25.0) {
+            return "Stop loss (%) harus antara -25 dan -1."
+        }
         val tp1 = input.takeProfitPct.trim().toDoubleOrNull()
         if (tp1 == null || !tp1.isFinite() || tp1 < 10.0 || tp1 > 1000.0) {
             return "Take-profit 1 (%) harus antara 10 dan 1000."
@@ -585,6 +592,7 @@ DESK_LLM_API_KEY=
         updates["DESK_TAKE_PROFIT_PCT"] = input.takeProfitPct.trim()
         updates["DESK_TAKE_PROFIT_FRAC"] = ((input.takeProfitFracPct.trim().toDoubleOrNull() ?: 50.0) / 100.0).toString()
         updates["DESK_TRAIL_GIVEBACK_PCT"] = input.trailGivebackPct.trim()
+        updates["DESK_STOP_LOSS_PCT"] = input.stopLossPct.trim()
         updates["DESK_ALLOW_SAFE_TOKEN2022"] = if (input.allowSafeToken2022) "true" else "false"
         updates["DESK_TRENCHES_ENABLED"] = if (input.trenchesEnabled) "true" else "false"
         updates["DESK_TRENCHES_MAX_AGE_MIN"] = input.trenchesMaxAgeMin.trim()

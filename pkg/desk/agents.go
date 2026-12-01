@@ -85,6 +85,8 @@ type Crew struct {
 	dexPairsBaseURL  string   // optional override for tests
 	geckoTrendingURL string   // optional override for tests
 	geckoNewPoolsURL string   // optional override for tests
+	priceURL         string   // optional Jupiter price endpoint override for tests
+	stalePriceWarn   map[string]time.Time
 }
 
 type filterThresholds struct {
@@ -2373,6 +2375,8 @@ func (c *Crew) runExecutor(ctx context.Context, t TokenCandidate) {
 		Paper:          isPaperPos,
 		TxSig:          txSig,
 		TokenRawAmount: boughtRaw,
+		PriceSource:    "entry",
+		LastPriceUnix:  time.Now().Unix(),
 	}
 	c.state.OpenPositions = append(c.state.OpenPositions, pos)
 	c.state.TradedTotal++
@@ -2387,6 +2391,11 @@ func (c *Crew) runExecutor(ctx context.Context, t TokenCandidate) {
 func (c *Crew) fetchLivePriceUSDContext(ctx context.Context, mint string) (float64, bool) {
 	if mint == "" || strings.HasPrefix(mint, "Demo") {
 		return 0, false
+	}
+	// Jupiter's aggregated price tracks the on-chain curve closely; DexScreener caches per-pair
+	// prices for minutes and made the dashboard lag behind Phantom.
+	if px, ok := c.fetchJupiterPricesContext(ctx, []string{mint})[mint]; ok {
+		return px, true
 	}
 	tc, ok := c.fetchPairDetailsContext(ctx, mint)
 	if !ok || !isFinite(tc.PriceUSD) || tc.PriceUSD <= 0 {
@@ -2555,6 +2564,7 @@ func (c *Crew) releaseGhostPositionLocked(pos Position, pnlPct float64, source s
 // exitTuning groups the take-profit ladder and continuous trailing parameters, falling back to
 // defaults whenever a Config field is missing/invalid (e.g. hand-built test configs).
 type exitTuning struct {
+	stopPct     float64
 	tp1Pct      float64
 	tp1Frac     float64
 	tp2Pct      float64
@@ -2564,6 +2574,7 @@ type exitTuning struct {
 
 func (c *Crew) exitTuningLocked() exitTuning {
 	t := exitTuning{
+		stopPct:     StopPct,
 		tp1Pct:      DefaultTakeProfitPct,
 		tp1Frac:     DefaultTakeProfitFrac,
 		tp2Pct:      DefaultTakeProfit2Pct,
@@ -2573,6 +2584,9 @@ func (c *Crew) exitTuningLocked() exitTuning {
 	cfg := c.cfg
 	if cfg == nil {
 		return t
+	}
+	if isFinite(cfg.StopLossPct) && cfg.StopLossPct < 0 && cfg.StopLossPct >= MinStopLossPct {
+		t.stopPct = cfg.StopLossPct
 	}
 	if isFinite(cfg.TakeProfitPct) && cfg.TakeProfitPct >= MinTakeProfitPct && cfg.TakeProfitPct <= MaxTakeProfitPct {
 		t.tp1Pct = cfg.TakeProfitPct
@@ -2604,7 +2618,10 @@ func (c *Crew) exitTuningLocked() exitTuning {
 // the floor follows the peak with a fixed giveback distance (peak - giveback), locks in at least
 // BreakevenLockPct after BreakevenLockArmPct, and never moves down (monotonic ratchet).
 func (t exitTuning) stopFloor(peakPct, prevFloor float64) float64 {
-	floor := StopPct
+	floor := t.stopPct
+	if !isFinite(floor) || floor >= 0 || floor < MinStopLossPct {
+		floor = StopPct
+	}
 	if isFinite(peakPct) && peakPct >= t.armPct {
 		floor = peakPct - t.givebackPct
 		if peakPct >= BreakevenLockArmPct && floor < BreakevenLockPct {
@@ -2620,9 +2637,29 @@ func (t exitTuning) stopFloor(peakPct, prevFloor float64) float64 {
 	return round2(floor)
 }
 
+// warnStalePriceLocked reports a stale mark at most once a minute per position so a flaky feed
+// cannot flood the log while still making the problem visible.
+func (c *Crew) warnStalePriceLocked(pos Position, ageSec int64) {
+	if c.stalePriceWarn == nil {
+		c.stalePriceWarn = map[string]time.Time{}
+	}
+	now := time.Now()
+	if last, ok := c.stalePriceWarn[pos.ID]; ok && now.Sub(last) < 60*time.Second {
+		return
+	}
+	c.stalePriceWarn[pos.ID] = now
+	detail := "belum pernah dapat harga"
+	if ageSec >= 0 {
+		detail = fmt.Sprintf("%ds lalu", ageSec)
+	}
+	c.addLogLocked("Risk", "WARN", fmt.Sprintf(
+		"HARGA BASI %s (mark %s, sumber %q) — PnL/stop memakai harga terakhir; cek koneksi RPC/feed",
+		pos.Symbol, detail, pos.PriceSource))
+}
+
 func (c *Crew) runRiskPass(ctx context.Context, mode string) {
-	// Phase A: Fetch live prices from DexScreener outside the lock so SSE/HTTP never blocks.
-	livePrices := map[string]float64{}
+	// Phase A: Fetch fresh mark prices (Jupiter, DexScreener fallback) outside the lock so SSE/HTTP
+	// never blocks. Stale per-pair caches were the reason the dashboard lagged behind Phantom.
 	c.mu.RLock()
 	mints := make([]string, 0, len(c.state.OpenPositions))
 	for _, p := range c.state.OpenPositions {
@@ -2632,14 +2669,7 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 	}
 	c.mu.RUnlock()
 
-	for _, m := range mints {
-		if ctx.Err() != nil {
-			return
-		}
-		if px, ok := c.fetchLivePriceUSDContext(ctx, m); ok {
-			livePrices[m] = px
-		}
-	}
+	marks := c.refreshMarkPricesContext(ctx, mints)
 
 	// Phase A2: Detect positions already sold outside the bot (token balance 0 on-chain).
 	ghostIDs := c.ghostPositionsContext(ctx)
@@ -2664,11 +2694,25 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 			remaining = append(remaining, pos)
 			continue
 		}
-		if mode == "demo" && pos.Paper {
+		if mark, ok := marks[pos.Mint]; ok && mark.Price > 0 {
+			pos.CurrentPrice = mark.Price
+			pos.PriceSource = mark.Source
+			pos.LastPriceUnix = mark.At
+		} else if mode == "demo" && pos.Paper {
 			delta := (c.rng.Float64() - 0.46) * 0.14
 			pos.CurrentPrice = round6(math.Max(0.000001, pos.CurrentPrice*(1.0+delta)))
-		} else if px, ok := livePrices[pos.Mint]; ok && px > 0 {
-			pos.CurrentPrice = px
+			pos.PriceSource = "demo"
+			pos.LastPriceUnix = nowUnix
+		}
+		// A stale mark can silently hide a stop: surface it instead of pretending the PnL is live.
+		priceAge := int64(-1)
+		if pos.LastPriceUnix > 0 {
+			priceAge = nowUnix - pos.LastPriceUnix
+		}
+		staleLimit := int64(stalePriceLimitSec(c.cfg))
+		pos.PriceStale = priceAge < 0 || priceAge > staleLimit
+		if pos.PriceStale {
+			c.warnStalePriceLocked(pos, priceAge)
 		}
 		if pos.CurrentPrice > pos.PeakPrice {
 			pos.PeakPrice = pos.CurrentPrice
