@@ -2552,6 +2552,74 @@ func (c *Crew) releaseGhostPositionLocked(pos Position, pnlPct float64, source s
 	return trade
 }
 
+// exitTuning groups the take-profit ladder and continuous trailing parameters, falling back to
+// defaults whenever a Config field is missing/invalid (e.g. hand-built test configs).
+type exitTuning struct {
+	tp1Pct      float64
+	tp1Frac     float64
+	tp2Pct      float64
+	armPct      float64
+	givebackPct float64
+}
+
+func (c *Crew) exitTuningLocked() exitTuning {
+	t := exitTuning{
+		tp1Pct:      DefaultTakeProfitPct,
+		tp1Frac:     DefaultTakeProfitFrac,
+		tp2Pct:      DefaultTakeProfit2Pct,
+		armPct:      DefaultTrailArmPct,
+		givebackPct: DefaultTrailGivebackPct,
+	}
+	cfg := c.cfg
+	if cfg == nil {
+		return t
+	}
+	if isFinite(cfg.TakeProfitPct) && cfg.TakeProfitPct >= MinTakeProfitPct && cfg.TakeProfitPct <= MaxTakeProfitPct {
+		t.tp1Pct = cfg.TakeProfitPct
+	}
+	if isFinite(cfg.TakeProfitFrac) && cfg.TakeProfitFrac >= MinTakeProfitFrac && cfg.TakeProfitFrac <= MaxTakeProfitFrac {
+		t.tp1Frac = cfg.TakeProfitFrac
+	}
+	if isFinite(cfg.TakeProfit2Pct) && cfg.TakeProfit2Pct > t.tp1Pct && cfg.TakeProfit2Pct <= MaxTakeProfitPct {
+		t.tp2Pct = cfg.TakeProfit2Pct
+	} else {
+		t.tp2Pct = t.tp1Pct * 2
+	}
+	if isFinite(cfg.TrailArmPct) && cfg.TrailArmPct >= MinTrailArmPct && cfg.TrailArmPct <= MaxTrailArmPct {
+		t.armPct = cfg.TrailArmPct
+	}
+	if isFinite(cfg.TrailGivebackPct) && cfg.TrailGivebackPct >= MinTrailGivebackPct && cfg.TrailGivebackPct <= MaxTrailGivebackPct {
+		t.givebackPct = cfg.TrailGivebackPct
+	}
+	if t.givebackPct >= t.armPct {
+		t.givebackPct = round2(t.armPct - 1)
+		if t.givebackPct < MinTrailGivebackPct {
+			t.givebackPct = MinTrailGivebackPct
+		}
+	}
+	return t
+}
+
+// stopFloor returns the trailing stop floor for a peak gain. Once the position has reached armPct
+// the floor follows the peak with a fixed giveback distance (peak - giveback), locks in at least
+// BreakevenLockPct after BreakevenLockArmPct, and never moves down (monotonic ratchet).
+func (t exitTuning) stopFloor(peakPct, prevFloor float64) float64 {
+	floor := StopPct
+	if isFinite(peakPct) && peakPct >= t.armPct {
+		floor = peakPct - t.givebackPct
+		if peakPct >= BreakevenLockArmPct && floor < BreakevenLockPct {
+			floor = BreakevenLockPct
+		}
+	}
+	if isFinite(prevFloor) && prevFloor > floor {
+		floor = prevFloor
+	}
+	if isFinite(peakPct) && floor > peakPct {
+		floor = peakPct
+	}
+	return round2(floor)
+}
+
 func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 	// Phase A: Fetch live prices from DexScreener outside the lock so SSE/HTTP never blocks.
 	livePrices := map[string]float64{}
@@ -2585,6 +2653,7 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 		return
 	}
 
+	tuning := c.exitTuningLocked()
 	var remaining []Position
 	nowUnix := time.Now().Unix()
 	ghostsClosed := 0
@@ -2619,15 +2688,10 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 			continue
 		}
 
-		// Trailing stop floor
-		floor := StopPct
-		for _, lvl := range TrailLevels {
-			if peakPct >= lvl.PeakPct {
-				floor = lvl.FloorPct
-				break
-			}
-		}
+		// Continuous trailing floor: ratchets up with the peak and never moves down.
+		floor := tuning.stopFloor(peakPct, pos.StopFloorPct)
 		pos.StopFloorPct = floor
+		wasTookHalf := pos.TookHalf
 
 		holdHours := float64(nowUnix-pos.OpenedUnix) / 3600.0
 		exitReason := ""
@@ -2639,6 +2703,8 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 			}
 		} else if holdHours >= MaxHoldHours {
 			exitReason = fmt.Sprintf("max_hold (%.1fh)", holdHours)
+		} else if wasTookHalf && pnlPct >= tuning.tp2Pct && pos.RemainingFrac > 0.001 {
+			exitReason = fmt.Sprintf("take_profit_2 (+%.1f%%)", pnlPct)
 		}
 
 		// Live on-chain positions execute real Jupiter sells outside c.mu before mutating position state.
@@ -2654,14 +2720,14 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 					pnlPct:       pnlPct,
 					currentPrice: pos.CurrentPrice,
 				})
-			} else if !pos.TookHalf && pnlPct >= TakeHalfAtPct {
+			} else if !wasTookHalf && pnlPct >= tuning.tp1Pct {
 				liveActions = append(liveActions, pendingLiveAction{
 					posID:        pos.ID,
 					mint:         pos.Mint,
 					symbol:       pos.Symbol,
-					frac:         0.5,
+					frac:         tuning.tp1Frac,
 					isExit:       false,
-					reason:       "take_half",
+					reason:       "take_profit_1",
 					pnlPct:       pnlPct,
 					currentPrice: pos.CurrentPrice,
 				})
@@ -2670,14 +2736,15 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 			continue
 		}
 
-		// Paper Take-Half at +100%
-		if !pos.TookHalf && pnlPct >= TakeHalfAtPct {
-			halfPnL := round2(pos.SizeUSD * 0.5 * (pnlPct / 100.0))
-			c.state.RealizedPnLUSD = round2(c.state.RealizedPnLUSD + halfPnL)
-			pos.RemainingFrac = 0.5
+		// Paper take-profit 1 (partial), same ladder as live execution.
+		if exitReason == "" && !wasTookHalf && pnlPct >= tuning.tp1Pct {
+			soldFrac := tuning.tp1Frac
+			partPnL := round2(pos.SizeUSD * pos.RemainingFrac * soldFrac * (pnlPct / 100.0))
+			c.state.RealizedPnLUSD = round2(c.state.RealizedPnLUSD + partPnL)
+			pos.RemainingFrac = round2(pos.RemainingFrac * (1 - soldFrac))
 			pos.TookHalf = true
 			pos.PnLUSD = round2(pos.SizeUSD * pos.RemainingFrac * (pnlPct / 100.0))
-			c.addLogLocked("Risk", "INFO", fmt.Sprintf("TAKE-HALF %s at +%.1f%% (+$%.2f)", pos.Symbol, pnlPct, halfPnL))
+			c.addLogLocked("Risk", "INFO", fmt.Sprintf("TAKE-PROFIT 1 %s sold %.0f%% at +%.1f%% (+$%.2f)", pos.Symbol, soldFrac*100, pnlPct, partPnL))
 		}
 
 		// Paper Exit
@@ -2767,14 +2834,18 @@ func (c *Crew) runRiskPass(ctx context.Context, mode string) {
 
 		pos := c.state.OpenPositions[idx]
 		if !act.isExit {
-			halfPnL := round2(pos.SizeUSD * 0.5 * (act.pnlPct / 100.0))
-			c.state.RealizedPnLUSD = round2(c.state.RealizedPnLUSD + halfPnL)
-			pos.RemainingFrac = 0.5
+			soldFrac := act.frac
+			if !isFinite(soldFrac) || soldFrac <= 0 || soldFrac > 1 {
+				soldFrac = 0.5
+			}
+			partPnL := round2(pos.SizeUSD * pos.RemainingFrac * soldFrac * (act.pnlPct / 100.0))
+			c.state.RealizedPnLUSD = round2(c.state.RealizedPnLUSD + partPnL)
+			pos.RemainingFrac = round2(pos.RemainingFrac * (1 - soldFrac))
 			pos.TookHalf = true
 			pos.TokenRawAmount = res.RemainingRaw
 			pos.PnLUSD = round2(pos.SizeUSD * pos.RemainingFrac * (act.pnlPct / 100.0))
 			c.state.OpenPositions[idx] = pos
-			c.addLogLocked("Risk", "INFO", fmt.Sprintf("LIVE TAKE-HALF OK %s tx=%s at +%.1f%% (+$%.2f)", pos.Symbol, res.Signature, act.pnlPct, halfPnL))
+			c.addLogLocked("Risk", "INFO", fmt.Sprintf("LIVE TAKE-PROFIT 1 OK %s tx=%s sold %.0f%% at +%.1f%% (+$%.2f)", pos.Symbol, res.Signature, soldFrac*100, act.pnlPct, partPnL))
 		} else {
 			realized := round2(pos.SizeUSD * pos.RemainingFrac * (act.pnlPct / 100.0))
 			c.state.RealizedPnLUSD = round2(c.state.RealizedPnLUSD + realized)

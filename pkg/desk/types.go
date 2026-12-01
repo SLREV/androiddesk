@@ -212,6 +212,11 @@ type SettingsSnapshot struct {
 	MaxTop10Pct         float64  `json:"max_top10_pct"`
 	MinLPLockedPct      float64  `json:"min_lp_locked_pct"`
 	MaxChange1hPct      float64  `json:"max_change_1h_pct"`
+	TakeProfitPct       float64  `json:"take_profit_pct"`
+	TakeProfitFracPct   float64  `json:"take_profit_frac_pct"`
+	TakeProfit2Pct      float64  `json:"take_profit2_pct"`
+	TrailArmPct         float64  `json:"trail_arm_pct"`
+	TrailGivebackPct    float64  `json:"trail_giveback_pct"`
 	AllowSafeToken2022  bool     `json:"allow_safe_token2022"`
 	TrenchesEnabled     bool     `json:"trenches_enabled"`
 	TrenchesMaxAgeMin   float64  `json:"trenches_max_age_min"`
@@ -258,6 +263,11 @@ type SettingsUpdate struct {
 	MaxTop10Pct           *float64 `json:"max_top10_pct,omitempty"`
 	MinLPLockedPct        *float64 `json:"min_lp_locked_pct,omitempty"`
 	MaxChange1hPct        *float64 `json:"max_change_1h_pct,omitempty"`
+	TakeProfitPct         *float64 `json:"take_profit_pct,omitempty"`
+	TakeProfitFracPct     *float64 `json:"take_profit_frac_pct,omitempty"`
+	TakeProfit2Pct        *float64 `json:"take_profit2_pct,omitempty"`
+	TrailArmPct           *float64 `json:"trail_arm_pct,omitempty"`
+	TrailGivebackPct      *float64 `json:"trail_giveback_pct,omitempty"`
 	AllowSafeToken2022    *bool    `json:"allow_safe_token2022,omitempty"`
 	TrenchesEnabled       *bool    `json:"trenches_enabled,omitempty"`
 	TrenchesMaxAgeMin     *float64 `json:"trenches_max_age_min,omitempty"`

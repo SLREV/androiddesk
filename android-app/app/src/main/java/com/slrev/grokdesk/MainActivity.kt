@@ -515,6 +515,27 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(maxTradeInput)
 
+        container.addView(fieldLabel("Take-Profit 1 % (DESK_TAKE_PROFIT_PCT · 10–1000)"))
+        val tp1Input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(parsed.takeProfitPct)
+        }
+        container.addView(tp1Input)
+
+        container.addView(fieldLabel("Jual di TP1 % (DESK_TAKE_PROFIT_FRAC · 10–100)"))
+        val tp1FracInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(parsed.takeProfitFracPct)
+        }
+        container.addView(tp1FracInput)
+
+        container.addView(fieldLabel("Trailing Giveback % (DESK_TRAIL_GIVEBACK_PCT · 3–50)"))
+        val trailGiveInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(parsed.trailGivebackPct)
+        }
+        container.addView(trailGiveInput)
+
         container.addView(fieldLabel("Maks Posisi Terbuka (DESK_MAX_OPEN_POSITIONS · 1–20)"))
         val maxOpenPosInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER
@@ -972,6 +993,9 @@ class MainActivity : AppCompatActivity() {
                     llmGate = if (llmGateSpinner.selectedItemPosition == 1) "veto" else "advisory",
                     maxLiveTradeUsd = maxTradeInput.text.toString(),
                     fixedTradeUsd = fixedTradeInput.text.toString(),
+                    takeProfitPct = tp1Input.text.toString(),
+                    takeProfitFracPct = tp1FracInput.text.toString(),
+                    trailGivebackPct = trailGiveInput.text.toString(),
                     minSolForGas = minGasInput.text.toString(),
                     txConfirmTimeoutSec = confirmTimeoutInput.text.toString(),
                     maxPriceImpactPct = maxImpactInput.text.toString(),

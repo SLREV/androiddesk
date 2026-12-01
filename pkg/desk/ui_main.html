@@ -392,6 +392,21 @@
             <input id="sMaxChg1h" type="number" min="20" max="300" step="5" value="35">
           </div>
         </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="sTp1">Take-Profit 1 (%)</label>
+            <input id="sTp1" type="number" min="10" max="1000" step="5" value="30">
+          </div>
+          <div class="field">
+            <label for="sTp1Frac">Jual di TP1 (%)</label>
+            <input id="sTp1Frac" type="number" min="10" max="100" step="5" value="50">
+          </div>
+          <div class="field">
+            <label for="sTrailGive">Trailing Giveback (%)</label>
+            <input id="sTrailGive" type="number" min="3" max="50" step="1" value="10">
+            <small>Floor = puncak − giveback, naik terus (tidak pernah turun).</small>
+          </div>
+        </div>
         <label class="check-row">
           <input id="sAllowT22" type="checkbox">
           <span><strong>Izinkan Token-2022 Aman</strong> (hanya ekstensi metadata; TransferHook, PermanentDelegate &amp; TransferFee tetap diblokir)</span>
@@ -812,7 +827,7 @@
       const closeBtn = p.id ? `<button class="btn sm danger" type="button" data-close-id="${esc(p.id)}" data-close-live="${p.execution==="live"?"1":"0"}" data-close-sym="${esc(p.symbol)}"${isClosing?" disabled":""}>${isClosing?"⏳ Menjual…":"Close"}</button>` : "";
       const forceBtn = (p.id && p.execution==="live") ? `<button class="btn sm" type="button" data-force-id="${esc(p.id)}" data-force-sym="${esc(p.symbol)}" title="Hapus posisi ghost: token sudah 0 di wallet (mis. dijual manual di Phantom)"${isClosing?" disabled":""}>Lepas</button>` : "";
       return `<div class="pos-row">
-        <div><b>$${esc(p.symbol)}</b> <span class="muted">[${exTag}] score ${esc(scoreVal)} · stop ${esc(stopVal)}%${txHtml}</span></div>
+        <div><b>$${esc(p.symbol)}</b> <span class="muted">[${exTag}] score ${esc(scoreVal)} · floor ${Number(p.floor_pct ?? stopVal).toFixed(1)}% · peak +${Number(p.peak_pct||0).toFixed(1)}%${txHtml}</span></div>
         <div class="pos-right">
           <span>$${Number(p.current_usd).toFixed(2)} <span class="${gainVal>=0?"pos":"neg"}">${gainVal>=0?"+":""}${gainVal.toFixed(1)}%</span></span>
           ${forceBtn}
@@ -1419,6 +1434,9 @@
       $("#sMaxTop10").value = s.max_top10_pct ?? 25;
       $("#sMinLP").value = s.min_lp_locked_pct ?? 90;
       $("#sMaxChg1h").value = s.max_change_1h_pct ?? 35;
+      $("#sTp1").value = s.take_profit_pct ?? 30;
+      $("#sTp1Frac").value = s.take_profit_frac_pct ?? 50;
+      $("#sTrailGive").value = s.trail_giveback_pct ?? 10;
       $("#sAllowT22").checked = !!s.allow_safe_token2022;
       $("#sTrenchesEnabled").checked = !!s.trenches_enabled;
       $("#sTrenchesMaxAge").value = s.trenches_max_age_min ?? 360;
@@ -1499,6 +1517,9 @@
       max_top10_pct: Number($("#sMaxTop10").value),
       min_lp_locked_pct: Number($("#sMinLP").value),
       max_change_1h_pct: Number($("#sMaxChg1h").value),
+      take_profit_pct: Number($("#sTp1").value),
+      take_profit_frac_pct: Number($("#sTp1Frac").value),
+      trail_giveback_pct: Number($("#sTrailGive").value),
       allow_safe_token2022: $("#sAllowT22").checked,
       trenches_enabled: $("#sTrenchesEnabled").checked,
       trenches_max_age_min: Number($("#sTrenchesMaxAge").value),
